@@ -1,0 +1,415 @@
+/* 微博超话发帖控制台 —— 前端逻辑 */
+(function () {
+  "use strict";
+
+  var state = {
+    since: 0,
+    images: [],
+    status: null,
+    autoscroll: true,
+    wasRunning: false,
+    levelOf: {}
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ---------------- 小工具 ---------------- */
+  function toast(msg, kind) {
+    var box = $("toasts");
+    var el = document.createElement("div");
+    el.className = "toast" + (kind ? " " + kind : "");
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(function () {
+      el.style.transition = "opacity .3s, transform .3s";
+      el.style.opacity = "0";
+      el.style.transform = "translateY(6px)";
+      setTimeout(function () { el.remove(); }, 320);
+    }, kind === "err" ? 6000 : 3200);
+  }
+
+  function api(path, opts) {
+    return fetch(path, opts || {}).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (!r.ok) {
+          throw new Error(data.error || ("HTTP " + r.status));
+        }
+        return data;
+      });
+    });
+  }
+
+  function postJSON(path, body) {
+    return api(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    });
+  }
+
+  function setBusy(busy, title) {
+    $("btn-post").disabled = busy;
+    $("btn-fetch").disabled = busy;
+    $("btn-save-ua").disabled = busy;
+    $("btn-stop").disabled = !busy;
+    var pill = $("pill-job");
+    if (busy) {
+      pill.className = "pill warn";
+      pill.innerHTML = '<span class="dot"></span>' + (title || "任务运行中…");
+      $("log-live").classList.add("on");
+      $("log-title").textContent = (title || "运行日志");
+    } else {
+      pill.className = "pill mute";
+      pill.innerHTML = '<span class="dot"></span>空闲';
+      $("log-live").classList.remove("on");
+      $("log-title").textContent = "运行日志";
+    }
+  }
+
+  /* ---------------- 状态 ---------------- */
+  function renderStatus(d) {
+    state.status = d;
+
+    var c = d.cookie || {};
+    var pill = $("pill-cookie");
+    if (c.ok) {
+      pill.className = "pill ok";
+      pill.innerHTML = '<span class="dot"></span>已登录';
+      $("st-user").textContent = c.user || "（当前账号）";
+      $("st-user-sub").textContent = c.message || "";
+    } else {
+      pill.className = "pill err";
+      pill.innerHTML = '<span class="dot"></span>Cookie 失效';
+      $("st-user").textContent = "未登录";
+      $("st-user-sub").textContent = c.message || "请更新 Cookie";
+    }
+
+    var t = d.topic || {};
+    var tPill = $("pill-topic");
+    if (t.name) {
+      tPill.className = "pill ok";
+      tPill.innerHTML = '<span class="dot"></span>' + t.name + "超话";
+      $("brand-sub").textContent = t.name + "超话";
+    } else {
+      tPill.className = "pill warn";
+      tPill.innerHTML = '<span class="dot"></span>超话未确认';
+    }
+    $("st-topic").textContent = t.name ? (t.name + "超话") : "—";
+    $("st-topic-sub").textContent = t.id ? ("ID " + t.id) : "未配置超话 ID";
+
+    var s = d.state || {};
+    var limit = s.limit || 1;
+    var posted = s.posted || 0;
+    $("st-posted").textContent = posted + " / " + limit;
+    $("st-meter").style.width = Math.min(100, (posted / limit) * 100) + "%";
+    $("st-posted-sub").textContent = "上次成功：" + (s.last_post_at || "无");
+    $("quota-note").textContent = "今日 " + posted + "/" + limit;
+    if (!document.activeElement || document.activeElement.id !== "in-daily") {
+      $("in-daily").value = limit;
+    }
+
+    var im = d.images || {};
+    $("st-images").textContent = (im.verified || 0) + " 张";
+    var off = d.official || {};
+    $("st-images-sub").textContent = off.screen_name
+      ? ("来源：" + off.screen_name + " 官方微博" + (off.uid ? "（uid " + off.uid + "）" : ""))
+      : "来源：鞠婧祎官方微博";
+
+    var cfg = d.config || {};
+    if (!document.activeElement || document.activeElement.tagName !== "INPUT") {
+      $("in-dmin").value = cfg.delay_min;
+      $("in-dmax").value = cfg.delay_max;
+      $("in-engine").value = cfg.engine || "auto";
+    }
+    $("engine-hint").textContent = cfg.engine || "auto";
+    renderUA(cfg);
+    $("gallery-hint").textContent = cfg.require_official
+      ? "只从官方微博抓取 · 概率 " + Math.round((cfg.image_probability || 0) * 100) + "%"
+      : "任意图片";
+
+    if (d.job && d.job.running) {
+      setBusy(true, d.job.title);
+    } else if (state.wasRunning) {
+      setBusy(false);
+    }
+
+    if (d.problems && d.problems.length) {
+      $("st-user-sub").textContent = d.problems[0];
+    }
+  }
+
+  function loadStatus() {
+    return api("/api/status").then(renderStatus).catch(function (e) {
+      console.warn("状态获取失败", e);
+    });
+  }
+
+  /* ---------------- 图库 ---------------- */
+  function renderImages(d) {
+    state.images = d.items || [];
+    var grid = $("gallery");
+    if (!state.images.length) {
+      grid.innerHTML =
+        '<div class="empty" style="grid-column:1/-1">' +
+        "<b>图库还是空的</b>" +
+        "点右上角「抓取配图」，脚本会翻她的微博、把图存下来<br>" +
+        "每张图都会记录原微博链接，可溯源</div>";
+      return;
+    }
+    var html = state.images.map(function (it) {
+      var cap = (it.caption || "").replace(/</g, "&lt;");
+      var date = (it.created_at || "").slice(4, 16);
+      return (
+        '<div class="tile" title="' + cap + '">' +
+        '<img loading="lazy" src="/api/thumb/' + it.pid + '" alt="">' +
+        '<span class="badge">官方</span>' +
+        '<button class="del" data-pid="' + it.pid + '" title="从图库移除">×</button>' +
+        '<div class="meta">' +
+        '<div class="cap">' + (cap || "（无配文）") + "</div>" +
+        '<div class="src">' + date + " · " + it.w + "×" + it.h + " · " + it.kb + "KB</div>" +
+        "</div></div>"
+      );
+    });
+    grid.innerHTML = html.join("");
+
+    Array.prototype.forEach.call(grid.querySelectorAll(".del"), function (btn) {
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var pid = btn.getAttribute("data-pid");
+        if (!confirm("从图库移除这张图？原文件会删掉。")) return;
+        api("/api/images/" + pid, { method: "DELETE" }).then(function () {
+          toast("已移除");
+          loadImages();
+          loadStatus();
+        }).catch(function (e) { toast("移除失败：" + e.message, "err"); });
+      });
+    });
+  }
+
+  function loadImages() {
+    return api("/api/images").then(renderImages).catch(function (e) {
+      console.warn("图库获取失败", e);
+    });
+  }
+
+  /* ---------------- 文案 ---------------- */
+  function loadTexts() {
+    return api("/api/texts").then(function (d) {
+      $("ta-texts").value = (d.lines || []).join("\n");
+      $("text-count").textContent = (d.lines || []).length + " 条";
+    }).catch(function (e) { console.warn(e); });
+  }
+
+  function saveTexts() {
+    var lines = $("ta-texts").value.split("\n").map(function (s) { return s.trim(); })
+      .filter(function (s) { return s.length > 0; });
+    if (!lines.length) { toast("至少保留一条文案", "err"); return; }
+    postJSON("/api/texts", { lines: lines }).then(function (d) {
+      $("text-count").textContent = d.total + " 条";
+      toast("文案已保存（" + d.total + " 条）", "ok");
+    }).catch(function (e) { toast("保存失败：" + e.message, "err"); });
+  }
+
+  /* ---------------- 日志 ---------------- */
+  function classify(level, msg) {
+    if (level === "ERROR" || level === "CRIT" || msg.indexOf("❌") >= 0) return "err";
+    if (level === "WARN") return "warn";
+    if (level === "DEBUG") return "debug";
+    if (msg.indexOf("✅") >= 0) return "ok";
+    return "info";
+  }
+
+  function pushLogs(lines) {
+    if (!lines || !lines.length) return;
+    var body = $("log-body");
+    var frag = document.createDocumentFragment();
+    lines.forEach(function (l) {
+      var div = document.createElement("div");
+      div.className = "ln " + classify(l.level, l.msg);
+      var t = document.createElement("span");
+      t.className = "t";
+      t.textContent = l.t;
+      var m = document.createElement("span");
+      m.className = "m";
+      m.textContent = l.msg;
+      div.appendChild(t);
+      div.appendChild(m);
+      frag.appendChild(div);
+      state.since = Math.max(state.since, l.seq);
+    });
+    body.appendChild(frag);
+    while (body.childNodes.length > 1200) body.removeChild(body.firstChild);
+    if (state.autoscroll) body.scrollTop = body.scrollHeight;
+  }
+
+  function pollLogs() {
+    api("/api/logs?since=" + state.since).then(function (d) {
+      pushLogs(d.lines);
+      var running = d.job && d.job.running;
+      if (running && !state.wasRunning) {
+        setBusy(true, d.job.title);
+      }
+      if (!running && state.wasRunning) {
+        state.wasRunning = false;
+        setBusy(false);
+        var code = d.job.exit_code;
+        if (code === 0) toast("任务完成", "ok");
+        else if (code === 2) toast("Cookie 失效，任务中止", "err");
+        else if (code === 3) toast("今日额度已用完", "err");
+        else if (code !== null && code !== undefined) toast("任务结束，退出码 " + code, "err");
+        loadStatus();
+        loadImages();
+      }
+      if (running) state.wasRunning = true;
+    }).catch(function () { /* 忽略瞬时失败 */ });
+  }
+
+  /* ---------------- User-Agent ---------------- */
+  function renderUA(cfg) {
+    var sel = $("in-ua");
+    if (!sel.dataset.ready && cfg.ua_presets) {
+      cfg.ua_presets.forEach(function (p) {
+        var o = document.createElement("option");
+        o.value = p.key;
+        o.textContent = p.label + (p.mobile ? "  ⚠ 移动端" : "");
+        sel.appendChild(o);
+      });
+      var c = document.createElement("option");
+      c.value = "custom";
+      c.textContent = "custom — 自定义";
+      sel.appendChild(c);
+      sel.dataset.ready = "1";
+    }
+    if (document.activeElement !== sel) {
+      sel.value = cfg.ua_preset || "pc_chrome";
+    }
+    var isCustom = sel.value === "custom";
+    $("in-ua-custom").hidden = !isCustom;
+    if (isCustom && document.activeElement !== $("in-ua-custom")) {
+      $("in-ua-custom").value = cfg.ua_preset === "custom"
+        ? (cfg.ua_custom || "")
+        : (cfg.ua_current || "");
+    }
+    $("ua-note").textContent = cfg.ua_label
+      + (cfg.ua_mobile ? " · 会导致接口失效" : "");
+    $("ua-now").textContent = cfg.ua_current || "";
+    $("ua-now").classList.toggle("warn", !!cfg.ua_mobile);
+  }
+
+  function saveUA() {
+    var preset = $("in-ua").value;
+    var custom = $("in-ua-custom").value.trim();
+    if (preset === "custom" && !custom) {
+      toast("选了自定义就必须填 UA", "err");
+      return;
+    }
+    $("btn-save-ua").disabled = true;
+    postJSON("/api/settings", { ua_preset: preset, ua_custom: custom })
+      .then(function (d) {
+        $("btn-save-ua").disabled = false;
+        toast(d.message, "ok");
+        refreshStatus();
+      }).catch(function (e) {
+        $("btn-save-ua").disabled = false;
+        toast(e.message, "err");
+      });
+  }
+
+  function saveDailyLimit() {
+    var v = parseInt($("in-daily").value, 10);
+    if (!(v >= 1)) {
+      toast("每日上限至少为 1", "err");
+      return;
+    }
+    $("btn-save-daily").disabled = true;
+    postJSON("/api/settings", { daily_limit: v }).then(function (d) {
+      $("btn-save-daily").disabled = false;
+      $("in-daily").value = d.daily_limit;
+      toast(d.message, "ok");
+      refreshStatus();
+    }).catch(function (e) {
+      $("btn-save-daily").disabled = false;
+      toast(e.message, "err");
+    });
+  }
+
+  /* ---------------- 动作 ---------------- */
+  function startPost() {
+    var body = {
+      count: parseInt($("in-count").value, 10) || 1,
+      delay_min: parseInt($("in-dmin").value, 10) || 0,
+      delay_max: parseInt($("in-dmax").value, 10) || 0,
+      engine: $("in-engine").value,
+      dry_run: $("in-dry").checked,
+      no_delay: $("in-nodelay").checked
+    };
+    $("btn-post").disabled = true;
+    postJSON("/api/post", body).then(function (d) {
+      state.wasRunning = true;
+      setBusy(true, (d.dry_run ? "演练 " : "发帖 ") + d.count + " 条");
+      toast(d.dry_run ? "演练开始" : "开始发帖（" + d.count + " 条）", "ok");
+    }).catch(function (e) {
+      $("btn-post").disabled = false;
+      toast(e.message, "err");
+    });
+  }
+
+  function stopJob() {
+    api("/api/stop", { method: "POST" }).then(function () {
+      toast("已请求停止，当前步骤收尾后结束");
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function fetchImages() {
+    var body = {
+      pages: parseInt($("in-pages").value, 10) || 3,
+      limit: parseInt($("in-limit").value, 10) || 0
+    };
+    $("btn-fetch").disabled = true;
+    postJSON("/api/fetch-images", body).then(function () {
+      state.wasRunning = true;
+      setBusy(true, "抓取配图（" + body.pages + " 页）");
+      toast("开始抓取配图…", "ok");
+    }).catch(function (e) {
+      $("btn-fetch").disabled = false;
+      toast(e.message, "err");
+    });
+  }
+
+  /* ---------------- 绑定 ---------------- */
+  $("btn-post").addEventListener("click", startPost);
+  $("btn-save-daily").addEventListener("click", saveDailyLimit);
+  $("btn-save-ua").addEventListener("click", saveUA);
+  $("in-ua").addEventListener("change", function () {
+    $("in-ua-custom").hidden = this.value !== "custom";
+    if (this.value === "custom" && !$("in-ua-custom").value) {
+      $("in-ua-custom").value = $("ua-now").textContent || "";
+    }
+  });
+  $("btn-stop").addEventListener("click", stopJob);
+  $("btn-fetch").addEventListener("click", fetchImages);
+  $("btn-refresh-images").addEventListener("click", function () {
+    loadImages();
+    loadStatus();
+  });
+  $("btn-save-texts").addEventListener("click", saveTexts);
+  $("btn-clear-log").addEventListener("click", function () {
+    $("log-body").innerHTML = "";
+  });
+  $("btn-scroll-log").addEventListener("click", function () {
+    state.autoscroll = !state.autoscroll;
+    this.textContent = "自动滚动：" + (state.autoscroll ? "开" : "关");
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") startPost();
+  });
+
+  /* ---------------- 启动 ---------------- */
+  loadStatus();
+  loadImages();
+  loadTexts();
+  pollLogs();
+  setInterval(pollLogs, 1000);
+  setInterval(loadStatus, 8000);
+})();

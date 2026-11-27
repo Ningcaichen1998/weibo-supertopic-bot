@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微博超话发帖控制台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-dot"></span>超话发帖控制台
+    <small id="brand-sub">鞠婧祎超话</small>
+  </div>
+  <span class="pill mute" id="pill-cookie"><span class="dot"></span>检查中…</span>
+  <span class="pill mute" id="pill-topic"><span class="dot"></span>超话读取中…</span>
+  <div class="spacer"></div>
+  <span class="pill mute" id="pill-job"><span class="dot"></span>空闲</span>
+</header>
+
+<div class="wrap">
+
+  <section class="stats">
+    <div class="stat">
+      <div class="label">登录账号</div>
+      <div class="value small" id="st-user">—</div>
+      <div class="sub" id="st-user-sub">Cookie 校验中…</div>
+    </div>
+    <div class="stat">
+      <div class="label">目标超话</div>
+      <div class="value" id="st-topic">—</div>
+      <div class="sub" id="st-topic-sub">—</div>
+    </div>
+    <div class="stat">
+      <div class="label">今日已发</div>
+      <div class="value" id="st-posted">0 / 3</div>
+      <div class="meter"><i id="st-meter"></i></div>
+      <div class="sub" id="st-posted-sub">上次成功：无</div>
+    </div>
+    <div class="stat">
+      <div class="label">官方图库</div>
+      <div class="value" id="st-images">0 张</div>
+      <div class="sub" id="st-images-sub">来源：鞠婧祎官方微博</div>
+    </div>
+  </section>
+
+  <div class="columns">
+
+    <!-- ============ 左栏 ============ -->
+    <div>
+      <section class="card">
+        <div class="card-head">
+          <h2>发帖控制</h2>
+          <div class="spacer"></div>
+          <span class="hint" id="engine-hint">auto</span>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label>本次发几条</label>
+            <input type="number" id="in-count" value="1" min="1" max="50">
+          </div>
+          <div class="field">
+            <label>每日上限 <span class="note" id="quota-note">今日 0/0</span></label>
+            <div class="row2">
+              <input type="number" id="in-daily" value="3" min="1" max="50">
+              <button class="btn sm" id="btn-save-daily">保存</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>随机延迟（秒）</label>
+            <div class="row2">
+              <input type="number" id="in-dmin" value="60" min="0" max="3600" placeholder="最小">
+              <input type="number" id="in-dmax" value="180" min="0" max="3600" placeholder="最大">
+            </div>
+          </div>
+          <div class="field">
+            <label>发帖引擎</label>
+            <select id="in-engine">
+              <option value="auto">auto — 先接口，被拦自动切浏览器</option>
+              <option value="requests">requests — 只用接口（快）</option>
+              <option value="playwright">playwright — 只用真实浏览器（稳）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>User-Agent <span class="note" id="ua-note">—</span></label>
+            <div class="row-ua">
+              <select id="in-ua"></select>
+              <button class="btn sm" id="btn-save-ua">应用</button>
+            </div>
+            <input type="text" id="in-ua-custom" class="ua-custom" hidden
+                   placeholder="粘贴完整 UA 字符串（选 custom 时生效）">
+            <div class="ua-now" id="ua-now"></div>
+          </div>
+          <label class="check">
+            <input type="checkbox" id="in-dry">
+            <span>演练模式 <span class="note">只走流程，不真正发布</span></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="in-nodelay">
+            <span>跳过延迟 <span class="note">调试用，正式发帖别勾</span></span>
+          </label>
+
+          <div class="btn-row">
+            <button class="btn primary" id="btn-post">开始发帖</button>
+            <button class="btn danger" id="btn-stop" disabled>停止</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>文案库</h2>
+          <span class="hint" id="text-count">0 条</span>
+          <div class="spacer"></div>
+          <button class="btn sm" id="btn-save-texts">保存</button>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label>一行一条，随机抽取</label>
+            <textarea id="ta-texts" spellcheck="false" placeholder="#鞠婧祎[超话]# …"></textarea>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============ 右栏 ============ -->
+    <div>
+      <section class="card">
+        <div class="card-head">
+          <h2>配图库</h2>
+          <span class="hint" id="gallery-hint">只从鞠婧祎官方微博抓取</span>
+          <div class="spacer"></div>
+          <button class="btn sm" id="btn-refresh-images">刷新</button>
+        </div>
+
+        <div class="gallery-toolbar">
+          <div>
+            <label>翻几页微博</label>
+            <input type="number" class="mini" id="in-pages" value="3" min="1" max="20">
+          </div>
+          <div>
+            <label>最多新增</label>
+            <input type="number" class="mini" id="in-limit" value="30" min="0" max="200">
+          </div>
+          <div class="spacer"></div>
+          <button class="btn primary sm" id="btn-fetch">抓取配图</button>
+        </div>
+
+        <div class="grid" id="gallery"></div>
+      </section>
+
+      <section class="console">
+        <div class="console-head">
+          <span class="live" id="log-live"></span>
+          <span id="log-title">运行日志</span>
+          <div class="spacer"></div>
+          <button id="btn-clear-log">清空</button>
+          <button id="btn-scroll-log">自动滚动：开</button>
+        </div>
+        <div class="log-body" id="log-body"></div>
+      </section>
+    </div>
+
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

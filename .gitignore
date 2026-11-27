@@ -1,0 +1,11 @@
+.env
+state.json
+logs/
+images/*
+!images/.gitkeep
+images/_thumbs/
+images/_upload/
+__pycache__/
+*.pyc
+_ui.log
+_*.json

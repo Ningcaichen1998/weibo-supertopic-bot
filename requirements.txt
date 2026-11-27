@@ -1,0 +1,12 @@
+requests>=2.31.0
+python-dotenv>=1.0.0
+
+# 浏览器引擎（ENGINE=playwright / auto 需要）
+# 装完后还要执行一次：playwright install chromium
+playwright>=1.44.0
+
+# 本地 Web 控制台（python webui.py）
+flask>=3.0.0
+
+# 配图上传前压缩、图库缩略图
+pillow>=10.0.0

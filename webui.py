@@ -1,0 +1,548 @@
+# -*- coding: utf-8 -*-
+"""本地 Web 控制台（Flask）。
+
+    python webui.py            # 自动打开 http://127.0.0.1:5000
+    python webui.py --port 8080 --no-browser
+
+只监听 127.0.0.1，不对外暴露——因为进程里握着你的 Cookie。
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import logging
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+from flask import Flask, jsonify, request, send_file, render_template
+
+import config
+import main as cli
+from image_source import load_manifest, load_official_images
+from logger_setup import register_extra_handler, setup_logging
+from state import DailyState
+from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
+
+app = Flask(__name__, static_folder="static", template_folder="templates")
+try:
+    app.json.ensure_ascii = False          # Flask 2.3+
+except Exception:                          # noqa: BLE001 - 老版本走配置项
+    app.config["JSON_AS_ASCII"] = False
+
+LOG_LEVEL_ORDER = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
+SHORT_LEVEL = {"WARNING": "WARN", "CRITICAL": "CRIT"}
+
+
+# ---------------------------------------------------------------------------
+# 日志缓冲（给前端轮询）
+# ---------------------------------------------------------------------------
+class BufferHandler(logging.Handler):
+    def __init__(self, maxlen: int = 4000):
+        super().__init__()
+        self._buf: collections.deque = collections.deque(maxlen=maxlen)
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = record.getMessage()
+        except Exception:                      # noqa: BLE001
+            return
+        with self._lock:
+            self._seq += 1
+            self._buf.append({
+                "seq": self._seq,
+                "t": datetime.fromtimestamp(record.created).strftime("%H:%M:%S"),
+                "level": SHORT_LEVEL.get(record.levelname, record.levelname),
+                "name": record.name.replace("weibo.", ""),
+                "msg": msg,
+            })
+
+    def since(self, seq: int) -> list[dict]:
+        with self._lock:
+            return [x for x in self._buf if x["seq"] > seq]
+
+    @property
+    def last_seq(self) -> int:
+        with self._lock:
+            return self._seq
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buf.clear()
+
+
+LOG_BUFFER = BufferHandler()
+register_extra_handler(LOG_BUFFER)
+
+
+# ---------------------------------------------------------------------------
+# 单任务调度（发帖 / 抓图互斥）
+# ---------------------------------------------------------------------------
+_job = {"kind": None, "title": "", "running": False,
+        "started": "", "exit_code": None, "done": 0}
+_job_lock = threading.Lock()
+
+
+def _start_job(kind: str, title: str, target) -> tuple[bool, str]:
+    with _job_lock:
+        if _job["running"]:
+            return False, f"「{_job['title']}」正在运行，等它结束再操作"
+        _job.update(kind=kind, title=title, running=True, exit_code=None,
+                    started=datetime.now().strftime("%H:%M:%S"))
+    config.STOP_REQUESTED = False
+    LOG_BUFFER.clear()
+
+    def runner() -> None:
+        code = 1
+        try:
+            code = int(target() or 0)
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+        except Exception as exc:               # noqa: BLE001 - 兜住所有异常，别让线程静默死
+            logging.getLogger("weibo.ui").exception("任务异常中止：%s", exc)
+            code = 1
+        finally:
+            with _job_lock:
+                _job.update(running=False, exit_code=code)
+            config.STOP_REQUESTED = False
+
+    threading.Thread(target=runner, daemon=True, name=f"job-{kind}").start()
+    return True, ""
+
+
+# ---------------------------------------------------------------------------
+# 缓存（避免每次刷新都去打微博接口）
+# ---------------------------------------------------------------------------
+_cache: dict[str, tuple[float, object]] = {}
+
+
+def _cached(key: str, ttl: float, producer):
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    value = producer()
+    _cache[key] = (time.time(), value)
+    return value
+
+
+def _client(debug: bool = False) -> WeiboClient:
+    return WeiboClient(cookie=config.COOKIE, timeout=config.REQUEST_TIMEOUT,
+                       user_agent=config.USER_AGENT, debug_raw=debug)
+
+
+def _texts() -> list[str]:
+    path = Path(config.TEXTS_FILE)
+    if not path.exists():
+        return []
+    out = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("# ") or line.startswith("##") or line.startswith("//"):
+            continue
+        out.append(line)
+    return out
+
+
+def _official_manifest() -> dict:
+    return load_manifest(config)
+
+
+# ---------------------------------------------------------------------------
+# 页面
+# ---------------------------------------------------------------------------
+@app.get("/")
+def index():
+    return render_template("index.html")
+
+
+# ---------------------------------------------------------------------------
+# 状态
+# ---------------------------------------------------------------------------
+@app.get("/api/status")
+def api_status():
+    state = DailyState(config.STATE_FILE)
+    manifest = _official_manifest()
+    account = manifest.get("account") or {}
+
+    payload = {
+        "cookie": {"ok": False, "message": "未检查", "user": ""},
+        "topic": {"id": config.get_container_id(), "name": ""},
+        "official": {
+            "screen_name": account.get("screen_name") or config.OFFICIAL_SCREEN_NAME,
+            "uid": account.get("uid") or config.OFFICIAL_UID or "",
+            "verified_reason": account.get("verified_reason") or "",
+            "followers": account.get("followers") or 0,
+            "home": account.get("home") or "",
+            "pid_prefix": account.get("pid_prefix") or "",
+        },
+        "state": {
+            "posted": state.posted,
+            "attempts": int(state.data.get("attempts", 0)),
+            "failed": int(state.data.get("failed", 0)),
+            "last_post_at": state.data.get("last_post_at") or "",
+            "limit": config.DAILY_LIMIT,
+            "date": state.data.get("date") or "",
+        },
+        "images": {"total": len(manifest.get("images") or {}),
+                   "verified": len(load_official_images(config))},
+        "texts": {"total": len(_texts()), "file": str(config.TEXTS_FILE)},
+        "config": {
+            "engine": config.ENGINE,
+            "delay_min": config.DELAY_MIN,
+            "delay_max": config.DELAY_MAX,
+            "daily_limit": config.DAILY_LIMIT,
+            "image_probability": config.IMAGE_PROBABILITY,
+            "require_official": config.IMAGE_REQUIRE_OFFICIAL,
+            "auto_fetch": config.IMAGE_AUTO_FETCH,
+            "headless": config.HEADLESS,
+            "ua_preset": config.UA_PRESET,
+            "ua_label": config.ua_label(config.UA_PRESET),
+            "ua_current": config.USER_AGENT,
+            "ua_mobile": config.ua_is_mobile(config.UA_PRESET),
+            "ua_presets": [{"key": k, "label": v["label"], "ua": v["ua"],
+                            "mobile": bool(v.get("mobile"))}
+                           for k, v in config.UA_PRESETS.items()],
+        },
+        "job": dict(_job),
+        "problems": config.validate() if config.COOKIE else ["WEIBO_COOKIE 未配置"],
+    }
+
+    # Cookie / 超话：缓存 30 秒，刷新页面不狂打接口
+    if config.COOKIE:
+        try:
+            def probe():
+                client = _client()
+                ok, message = client.validate_cookie()
+                name = ""
+                if ok:
+                    try:
+                        uid = client.get_uid()
+                        info = client.session.get(
+                            "https://weibo.com/ajax/profile/info",
+                            params={"uid": uid}, timeout=client.timeout,
+                            headers=client._headers(referer="https://weibo.com/"),
+                        ).json()
+                        name = ((info.get("data") or {}).get("user") or {}).get("screen_name") or ""
+                    except Exception:           # noqa: BLE001 - 拿不到昵称不影响结论
+                        name = ""
+                return {"ok": ok, "message": message, "user": name}
+            payload["cookie"] = _cached("probe", 30, probe)
+        except CookieExpired as exc:
+            payload["cookie"] = {"ok": False, "message": str(exc), "user": ""}
+        except Exception as exc:               # noqa: BLE001
+            payload["cookie"] = {"ok": False, "message": f"检查失败：{exc}", "user": ""}
+
+        try:
+            topic = _cached("topic", 300,
+                            lambda: _client().fetch_topic(config.get_container_id()))
+            payload["topic"] = {"id": topic["id"], "name": topic.get("name", "")}
+        except Exception:                      # noqa: BLE001
+            pass
+
+    return jsonify(payload)
+
+
+@app.get("/api/logs")
+def api_logs():
+    since = int(request.args.get("since", 0))
+    return jsonify({"lines": LOG_BUFFER.since(since), "last": LOG_BUFFER.last_seq,
+                    "job": dict(_job)})
+
+
+# ---------------------------------------------------------------------------
+# 文案
+# ---------------------------------------------------------------------------
+@app.get("/api/texts")
+def api_texts_get():
+    return jsonify({"lines": _texts(), "file": str(config.TEXTS_FILE)})
+
+
+@app.post("/api/texts")
+def api_texts_save():
+    payload = request.get_json(silent=True) or {}
+    lines = [str(x).strip() for x in (payload.get("lines") or []) if str(x).strip()]
+    if not lines:
+        return jsonify({"ok": False, "error": "至少保留一条文案"}), 400
+
+    path = Path(config.TEXTS_FILE)
+    header = []
+    if path.exists():
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            s = raw.strip()
+            if s.startswith("# ") or s.startswith("##") or s.startswith("//"):
+                header.append(raw)
+            elif s:
+                break
+
+    body = "\n".join(lines)
+    path.write_text(("\n".join(header) + "\n\n" + body + "\n") if header else body + "\n",
+                    encoding="utf-8")
+    return jsonify({"ok": True, "total": len(lines)})
+
+
+# ---------------------------------------------------------------------------
+# 图库
+# ---------------------------------------------------------------------------
+@app.get("/api/images")
+def api_images():
+    manifest = _official_manifest()
+    account = manifest.get("account") or {}
+    items = []
+    for pid, meta in (manifest.get("images") or {}).items():
+        f = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+        if not f.is_file():
+            continue
+        items.append({
+            "pid": pid,
+            "file": f.name,
+            "w": meta.get("width") or 0,
+            "h": meta.get("height") or 0,
+            "kb": round((meta.get("bytes") or f.stat().st_size) / 1024),
+            "created_at": meta.get("created_at") or "",
+            "post_url": meta.get("post_url") or "",
+            "caption": meta.get("caption") or "",
+        })
+    items.sort(key=lambda x: x["created_at"], reverse=True)
+    return jsonify({"items": items, "total": len(items), "account": account,
+                    "dir": str(config.IMAGE_PATH)})
+
+
+@app.get("/api/media/<pid>")
+def api_media(pid: str):
+    if not pid.replace("_", "").isalnum():
+        return jsonify({"ok": False, "error": "非法文件名"}), 400
+    manifest = _official_manifest()
+    meta = (manifest.get("images") or {}).get(pid) or {}
+    path = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+    if not path.is_file():
+        return jsonify({"ok": False, "error": "文件不存在"}), 404
+    return send_file(path, max_age=3600)
+
+
+@app.get("/api/thumb/<pid>")
+def api_thumb(pid: str):
+    if not pid.replace("_", "").isalnum():
+        return jsonify({"ok": False, "error": "非法文件名"}), 400
+    manifest = _official_manifest()
+    meta = (manifest.get("images") or {}).get(pid) or {}
+    src = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+    if not src.is_file():
+        return jsonify({"ok": False, "error": "文件不存在"}), 404
+
+    thumb_dir = Path(config.IMAGE_PATH) / "_thumbs"
+    thumb = thumb_dir / f"{src.stem}_360.jpg"
+    if not thumb.exists() or thumb.stat().st_mtime < src.stat().st_mtime:
+        try:
+            from PIL import Image
+            thumb_dir.mkdir(parents=True, exist_ok=True)
+            with Image.open(src) as img:
+                img = img.convert("RGB")
+                ratio = 360 / float(img.width) if img.width > 360 else 1.0
+                if ratio < 1.0:
+                    img = img.resize((360, max(1, int(img.height * ratio))), Image.LANCZOS)
+                img.save(thumb, "JPEG", quality=80, optimize=True)
+        except Exception:                      # noqa: BLE001 - 缩略图失败就回落到原图
+            return send_file(src, max_age=600)
+    return send_file(thumb, max_age=3600)
+
+
+@app.post("/api/fetch-images")
+def api_fetch_images():
+    payload = request.get_json(silent=True) or {}
+    pages = max(1, min(20, int(payload.get("pages") or config.IMAGE_FETCH_PAGES)))
+    limit = max(0, min(200, int(payload.get("limit") or config.IMAGE_FETCH_LIMIT)))
+
+    if not config.COOKIE:
+        return jsonify({"ok": False, "error": "WEIBO_COOKIE 未配置"}), 400
+
+    ok, err = _start_job("fetch", f"抓取配图（{pages} 页）",
+                         lambda: cli.main(["--fetch-images", "--pages", str(pages),
+                                           "--limit", str(limit)]))
+    if not ok:
+        return jsonify({"ok": False, "error": err}), 409
+    return jsonify({"ok": True, "pages": pages, "limit": limit})
+
+
+@app.delete("/api/images/<pid>")
+def api_delete_image(pid: str):
+    from image_source import load_manifest, save_manifest
+    manifest = load_manifest(config)
+    meta = (manifest.get("images") or {}).pop(pid, None)
+    if not meta:
+        return jsonify({"ok": False, "error": "manifest 里没有这张"}), 404
+    save_manifest(manifest, config)
+    f = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+    f.unlink(missing_ok=True)
+    return jsonify({"ok": True, "total": len(manifest.get("images") or {})})
+
+
+# ---------------------------------------------------------------------------
+# 发帖
+# ---------------------------------------------------------------------------
+@app.post("/api/post")
+def api_post():
+    payload = request.get_json(silent=True) or {}
+    count = max(1, min(50, int(payload.get("count") or 1)))
+    dry_run = bool(payload.get("dry_run"))
+    no_delay = bool(payload.get("no_delay"))
+    engine = str(payload.get("engine") or config.ENGINE).lower()
+    if engine not in ("auto", "requests", "playwright"):
+        engine = "auto"
+
+    dmin = int(payload.get("delay_min") or config.DELAY_MIN)
+    dmax = int(payload.get("delay_max") or config.DELAY_MAX)
+    dmin, dmax = max(0, dmin), max(dmin, dmax)
+    if dmax < 15 and not no_delay:
+        dmax = 15
+
+    if not config.COOKIE:
+        return jsonify({"ok": False, "error": "WEIBO_COOKIE 未配置"}), 400
+    problems = config.validate()
+    if problems:
+        return jsonify({"ok": False, "error": "配置有问题：" + "；".join(problems)}), 400
+    if not dry_run:
+        state = DailyState(config.STATE_FILE)
+        remaining = config.DAILY_LIMIT - state.posted
+        if remaining <= 0:
+            return jsonify({"ok": False,
+                            "error": f"今日额度已用完（{state.posted}/{config.DAILY_LIMIT}）"}), 409
+        if count > remaining:
+            logging.getLogger("weibo.ui").warning(
+                "本次请求 %d 条超出今日剩余额度，自动压到 %d 条", count, remaining)
+            count = remaining
+
+    argv = ["--count", str(count), "--engine", engine]
+    if dry_run:
+        argv.append("--dry-run")
+    if no_delay:
+        argv.append("--no-delay")
+
+    def target() -> int:
+        # 环境里的 ENGINE / 延迟区间覆盖，交给 poster 通过 cfg 读取
+        config.DELAY_MIN, config.DELAY_MAX = dmin, dmax
+        return cli.main(argv)
+
+    title = f"{'演练' if dry_run else '发帖'} {count} 条"
+    ok, err = _start_job("post", title, target)
+    if not ok:
+        return jsonify({"ok": False, "error": err}), 409
+    return jsonify({"ok": True, "count": count, "dry_run": dry_run,
+                    "delay_min": dmin, "delay_max": dmax, "engine": engine})
+
+
+# ---------------------------------------------------------------------------
+# 设置（每日上限等）
+# ---------------------------------------------------------------------------
+def _write_env_value(key: str, value: str) -> None:
+    """把 .env 里的某个键改掉；没有就追加。保留其它内容与注释。"""
+    config.write_env_value(key, value)
+
+
+@app.get("/api/settings")
+def api_settings_get():
+    state = DailyState(config.STATE_FILE)
+    return jsonify({
+        "ok": True,
+        "daily_limit": config.DAILY_LIMIT,
+        "posted": state.posted,
+        "remaining": max(0, config.DAILY_LIMIT - state.posted),
+        "ua_preset": config.UA_PRESET,
+        "ua_label": config.ua_label(config.UA_PRESET),
+        "ua_mobile": config.ua_is_mobile(config.UA_PRESET),
+        "ua_custom": config.UA_CUSTOM,
+        "ua_current": config.USER_AGENT,
+        "ua_presets": [{"key": k, "label": v["label"], "ua": v["ua"],
+                        "mobile": bool(v.get("mobile"))}
+                       for k, v in config.UA_PRESETS.items()],
+    })
+
+
+@app.post("/api/settings")
+def api_settings_set():
+    payload = request.get_json(silent=True) or {}
+    if not {"daily_limit", "ua_preset", "ua_custom"} & set(payload):
+        return jsonify({"ok": False, "error": "没有要修改的项"}), 400
+
+    state = DailyState(config.STATE_FILE)
+    messages: list[str] = []
+
+    # --- 每日上限 ---
+    if "daily_limit" in payload:
+        try:
+            limit = int(payload["daily_limit"])
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "每日上限必须是整数"}), 400
+        if not 1 <= limit <= 50:
+            return jsonify({"ok": False, "error": "每日上限需在 1~50 之间"}), 400
+
+        old = config.DAILY_LIMIT
+        config.DAILY_LIMIT = limit                 # 立即生效，不用重启
+        _write_env_value("DAILY_LIMIT", str(limit))   # 并落盘，下次启动仍是新值
+        remaining = max(0, limit - state.posted)
+        messages.append(f"每日上限 {old} → {limit}，今日还剩 {remaining} 条")
+
+    # --- UA 预设 / 自定义 ---
+    if "ua_preset" in payload or "ua_custom" in payload:
+        preset = str(payload.get("ua_preset") or config.UA_PRESET).strip().lower()
+        custom = payload.get("ua_custom")
+        custom = config.UA_CUSTOM if custom is None else str(custom)
+        try:
+            config.apply_user_agent(preset, custom)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        messages.append(f"UA 已切到「{config.ua_label(config.UA_PRESET)}」")
+
+    logging.getLogger("weibo.ui").info("设置已更新：%s", "；".join(messages))
+    return jsonify({
+        "ok": True,
+        "message": "；".join(messages),
+        "daily_limit": config.DAILY_LIMIT,
+        "posted": state.posted,
+        "remaining": max(0, config.DAILY_LIMIT - state.posted),
+        "ua_preset": config.UA_PRESET,
+        "ua_label": config.ua_label(config.UA_PRESET),
+        "ua_current": config.USER_AGENT,
+    })
+
+
+@app.post("/api/stop")
+def api_stop():
+    if not _job["running"]:
+        return jsonify({"ok": False, "error": "当前没有在跑的任务"}), 409
+    config.STOP_REQUESTED = True
+    logging.getLogger("weibo.ui").warning("已请求停止，等待当前步骤收尾…")
+    return jsonify({"ok": True})
+
+
+@app.post("/api/cache/clear")
+def api_cache_clear():
+    _cache.clear()
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+def main_entry() -> int:
+    parser = argparse.ArgumentParser(description="微博超话发帖 - 本地 Web 控制台")
+    parser.add_argument("--port", type=int, default=5000, help="端口（默认 5000）")
+    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    args = parser.parse_args()
+
+    setup_logging(config.LOG_DIR)
+    url = f"http://127.0.0.1:{args.port}"
+    print(f"\n  微博超话发帖控制台 → {url}\n  （只监听本机，Ctrl+C 退出）\n")
+
+    if not args.no_browser:
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+
+    app.run(host="127.0.0.1", port=args.port, debug=False,
+            threaded=True, use_reloader=False)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main_entry())
