@@ -51,6 +51,52 @@
     <div>
       <section class="card">
         <div class="card-head">
+          <h2>账号 · 超话 · 图源</h2>
+          <div class="spacer"></div>
+          <button class="btn sm" id="btn-load-topics">拉取我的超话</button>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label>登录账号 <span class="note" id="acct-note">—</span></label>
+            <div class="row2">
+              <span class="mono" id="acct-name">—</span>
+              <button class="btn sm danger" id="btn-logout">退出登录</button>
+            </div>
+          </div>
+          <div class="field" id="cookie-field" hidden>
+            <label>粘贴新 Cookie（重新登录）</label>
+            <textarea id="ta-cookie" class="sm" spellcheck="false"
+                      placeholder="SUB=...; SUBP=...; XSRF-TOKEN=..."></textarea>
+            <div class="row2" style="margin-top:6px">
+              <button class="btn sm" id="btn-cancel-cookie">取消</button>
+              <button class="btn sm primary" id="btn-save-cookie">保存并校验</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>目标超话 <span class="note" id="topic-note">—</span></label>
+            <select id="sel-topic"><option value="">— 拉取后在此选择 —</option></select>
+            <div class="row2" style="margin-top:6px">
+              <input type="text" id="in-topic-url" placeholder="或粘贴超话主页完整链接">
+              <button class="btn sm" id="btn-apply-topic">应用</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>配图来源账号 <span class="note">改完会清空旧图库</span></label>
+            <div class="row2">
+              <input type="text" id="in-off-name" placeholder="昵称，如 鞠婧祎">
+              <input type="text" id="in-off-uid" placeholder="uid（可选）">
+            </div>
+            <div class="row2" style="margin-top:6px">
+              <span class="note" id="off-now">当前：—</span>
+              <div class="spacer"></div>
+              <button class="btn sm" id="btn-save-off">保存图源</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>发帖控制</h2>
           <div class="spacer"></div>
           <span class="hint" id="engine-hint">auto</span>

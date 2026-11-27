@@ -12,6 +12,8 @@ import argparse
 import collections
 import json
 import logging
+import re
+import shutil
 import threading
 import time
 import webbrowser
@@ -465,7 +467,9 @@ def api_settings_get():
 @app.post("/api/settings")
 def api_settings_set():
     payload = request.get_json(silent=True) or {}
-    if not {"daily_limit", "ua_preset", "ua_custom"} & set(payload):
+    allowed = {"daily_limit", "ua_preset", "ua_custom",
+               "official_screen_name", "official_uid"}
+    if not allowed & set(payload):
         return jsonify({"ok": False, "error": "没有要修改的项"}), 400
 
     state = DailyState(config.STATE_FILE)
@@ -497,6 +501,30 @@ def api_settings_set():
             return jsonify({"ok": False, "error": str(exc)}), 400
         messages.append(f"UA 已切到「{config.ua_label(config.UA_PRESET)}」")
 
+    # --- 图库来源（官方账号昵称 / uid） ---
+    if "official_screen_name" in payload or "official_uid" in payload:
+        new_name = str(payload.get("official_screen_name")
+                       if payload.get("official_screen_name") is not None
+                       else config.OFFICIAL_SCREEN_NAME or "").strip()
+        new_uid = str(payload.get("official_uid")
+                      if payload.get("official_uid") is not None
+                      else config.OFFICIAL_UID or "").strip()
+        if not new_name and not new_uid:
+            return jsonify({"ok": False, "error": "图库来源：昵称或 uid 至少填一个"}), 400
+
+        changed = (new_name != (config.OFFICIAL_SCREEN_NAME or "")) or \
+                  (new_uid != (config.OFFICIAL_UID or ""))
+        if changed:
+            config.OFFICIAL_SCREEN_NAME = new_name
+            config.OFFICIAL_UID = new_uid
+            config.write_env_value("OFFICIAL_SCREEN_NAME", new_name)
+            config.write_env_value("OFFICIAL_UID", new_uid)
+            _clear_image_library()
+            label = new_name or f"uid {new_uid}"
+            messages.append(f"图库来源已改为「{label}」，旧图库已清空，请重新抓取")
+        else:
+            messages.append("图库来源没有变化")
+
     logging.getLogger("weibo.ui").info("设置已更新：%s", "；".join(messages))
     return jsonify({
         "ok": True,
@@ -523,6 +551,125 @@ def api_stop():
 def api_cache_clear():
     _cache.clear()
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# 账号：退出登录 / 重新登录（换 Cookie）
+# ---------------------------------------------------------------------------
+@app.post("/api/account/logout")
+def api_account_logout():
+    config.COOKIE = ""
+    config.write_env_value("WEIBO_COOKIE", "")
+    _cache.clear()
+    logging.getLogger("weibo.ui").warning("已退出登录：WEIBO_COOKIE 已从 .env 清除")
+    return jsonify({"ok": True, "message": "已退出登录，Cookie 已清除"})
+
+
+@app.post("/api/account/cookie")
+def api_account_cookie():
+    payload = request.get_json(silent=True) or {}
+    cookie = str(payload.get("cookie") or "").strip()
+    if not cookie:
+        return jsonify({"ok": False, "error": "Cookie 不能为空"}), 400
+    if "SUB=" not in cookie:
+        return jsonify({"ok": False, "error": "Cookie 里没有 SUB 字段，请完整复制"}), 400
+
+    try:
+        probe = WeiboClient(cookie=cookie, timeout=config.REQUEST_TIMEOUT,
+                            user_agent=config.USER_AGENT)
+        ok, message = probe.validate_cookie()
+    except (CookieExpired, WeiboAPIError) as exc:
+        return jsonify({"ok": False, "error": f"校验失败：{exc}"}), 400
+    if not ok:
+        return jsonify({"ok": False, "error": "Cookie 校验未通过：" + message}), 400
+
+    user = ""
+    try:
+        uid = probe.get_uid()
+        info = probe.session.get(
+            "https://weibo.com/ajax/profile/info", params={"uid": uid},
+            timeout=probe.timeout, headers=probe._headers(referer="https://weibo.com/"),
+        ).json()
+        user = ((info.get("data") or {}).get("user") or {}).get("screen_name") or ""
+    except Exception:                        # noqa: BLE001 - 拿昵称失败不影响登录
+        user = ""
+
+    config.COOKIE = cookie
+    config.write_env_value("WEIBO_COOKIE", cookie)
+    _cache.clear()
+    logging.getLogger("weibo.ui").info("已登录新账号：%s", user or "（昵称未知）")
+    return jsonify({"ok": True, "user": user, "message": message})
+
+
+# ---------------------------------------------------------------------------
+# 超话：拉取我的超话 / 选择目标
+# ---------------------------------------------------------------------------
+@app.get("/api/topics")
+def api_topics():
+    if not config.COOKIE:
+        return jsonify({"ok": False, "error": "未登录，先填写 Cookie"}), 400
+    try:
+        client = _client()
+        ok, message = client.validate_cookie()
+        if not ok:
+            return jsonify({"ok": False, "error": "Cookie 校验失败：" + message}), 401
+        items = client.list_my_topics(10)
+    except CookieExpired as exc:
+        return jsonify({"ok": False, "error": f"Cookie 失效：{exc}"}), 401
+    except WeiboAPIError as exc:
+        return jsonify({"ok": False, "error": f"拉取失败：{exc}"}), 400
+
+    return jsonify({"ok": True, "items": items,
+                    "current_id": config.get_container_id()})
+
+
+@app.post("/api/topics/select")
+def api_topic_select():
+    payload = request.get_json(silent=True) or {}
+    cid = str(payload.get("id") or "").strip().lower()
+    url = str(payload.get("url") or "").strip()
+    if not cid and url:
+        cid = config.container_id_from_url(url)
+    if not cid:
+        return jsonify({"ok": False, "error": "请选择超话，或粘贴超话主页链接"}), 400
+    if not re.fullmatch(r"100808[0-9a-f]{32}", cid):
+        return jsonify({"ok": False, "error": "超话 ID 无效（应为 100808 + 32 位十六进制）"}), 400
+    if not config.COOKIE:
+        return jsonify({"ok": False, "error": "未登录，先填写 Cookie"}), 400
+
+    try:
+        topic = _client().fetch_topic(cid)
+    except CookieExpired as exc:
+        return jsonify({"ok": False, "error": f"Cookie 失效：{exc}"}), 401
+    except WeiboAPIError as exc:
+        return jsonify({"ok": False, "error": f"校验超话失败：{exc}"}), 400
+
+    home = f"https://weibo.com/p/{cid}"
+    config.SUPER_TOPIC_CONTAINER_ID = cid
+    config.SUPER_TOPIC_URL = home
+    config.write_env_value("SUPER_TOPIC_CONTAINER_ID", cid)
+    config.write_env_value("SUPER_TOPIC_URL", home)
+    _cache.pop("topic", None)
+    logging.getLogger("weibo.ui").info("目标超话已切换为：%s", topic.get("name", cid))
+    return jsonify({"ok": True,
+                    "topic": {"id": cid, "name": topic.get("name", "")}})
+
+
+# ---------------------------------------------------------------------------
+# 图库来源：改账号并清空旧图库
+# ---------------------------------------------------------------------------
+def _clear_image_library() -> None:
+    from image_source import manifest_path
+    manifest_path(config).unlink(missing_ok=True)
+    image_dir = Path(config.IMAGE_PATH)
+    for sub in ("_thumbs", "_upload"):
+        shutil.rmtree(image_dir / sub, ignore_errors=True)
+    for f in image_dir.glob("*"):
+        if f.is_file() and f.name != ".gitkeep":
+            try:
+                f.unlink()
+            except OSError:                  # noqa: BLE001
+                pass
 
 
 # ---------------------------------------------------------------------------

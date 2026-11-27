@@ -77,11 +77,15 @@
       pill.innerHTML = '<span class="dot"></span>已登录';
       $("st-user").textContent = c.user || "（当前账号）";
       $("st-user-sub").textContent = c.message || "";
+      $("acct-name").textContent = c.user || "（当前账号）";
+      $("acct-note").textContent = "";
     } else {
       pill.className = "pill err";
       pill.innerHTML = '<span class="dot"></span>Cookie 失效';
       $("st-user").textContent = "未登录";
       $("st-user-sub").textContent = c.message || "请更新 Cookie";
+      $("acct-name").textContent = "未登录";
+      $("acct-note").textContent = "点击下方「退出登录」旁可重新登录";
     }
 
     var t = d.topic || {};
@@ -96,6 +100,11 @@
     }
     $("st-topic").textContent = t.name ? (t.name + "超话") : "—";
     $("st-topic-sub").textContent = t.id ? ("ID " + t.id) : "未配置超话 ID";
+    $("topic-note").textContent = t.id ? "" : "未配置";
+    var sel = $("sel-topic");
+    if (t.id && sel.options.length && document.activeElement !== sel) {
+      sel.value = t.id;
+    }
 
     var s = d.state || {};
     var limit = s.limit || 1;
@@ -114,6 +123,7 @@
     $("st-images-sub").textContent = off.screen_name
       ? ("来源：" + off.screen_name + " 官方微博" + (off.uid ? "（uid " + off.uid + "）" : ""))
       : "来源：鞠婧祎官方微博";
+    $("off-now").textContent = "当前：" + (off.screen_name || off.uid || "—");
 
     var cfg = d.config || {};
     if (!document.activeElement || document.activeElement.tagName !== "INPUT") {
@@ -143,6 +153,8 @@
       console.warn("状态获取失败", e);
     });
   }
+
+  function refreshStatus() { return loadStatus(); }
 
   /* ---------------- 图库 ---------------- */
   function renderImages(d) {
@@ -333,6 +345,109 @@
     });
   }
 
+  /* ---------------- 账号 / 超话 / 图源 ---------------- */
+  function loadTopics() {
+    var btn = $("btn-load-topics");
+    btn.disabled = true;
+    btn.textContent = "拉取中…";
+    api("/api/topics").then(function (d) {
+      var sel = $("sel-topic");
+      sel.innerHTML = "";
+      (d.items || []).forEach(function (it) {
+        var o = document.createElement("option");
+        o.value = it.id;
+        o.textContent = it.name + (it.desc ? " · " + it.desc : "");
+        sel.appendChild(o);
+      });
+      if (!(d.items || []).length) {
+        var e = document.createElement("option");
+        e.value = "";
+        e.textContent = "— 未拉到，可手动粘贴链接 —";
+        sel.appendChild(e);
+        toast("没拉到超话列表，请确认已关注/访问过超话", "err");
+      } else {
+        sel.value = d.current_id || d.items[0].id;
+        toast("已拉取 " + d.items.length + " 个超话");
+      }
+    }).catch(function (e) {
+      toast("拉取失败：" + e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = "拉取我的超话";
+    });
+  }
+
+  function applyTopic() {
+    var id = $("sel-topic").value;
+    var url = $("in-topic-url").value.trim();
+    var body = {};
+    if (id) body.id = id;
+    if (url) body.url = url;
+    if (!id && !url) {
+      toast("先选择超话或粘贴主页链接", "err");
+      return;
+    }
+    var btn = $("btn-apply-topic");
+    btn.disabled = true;
+    postJSON("/api/topics/select", body).then(function (d) {
+      toast("目标超话：" + d.topic.name + "超话", "ok");
+      $("in-topic-url").value = "";
+      refreshStatus();
+    }).catch(function (e) {
+      toast("切换失败：" + e.message, "err");
+    }).finally(function () { btn.disabled = false; });
+  }
+
+  function logoutAccount() {
+    if (!confirm("退出登录会清空 .env 里的 Cookie。确定退出？")) return;
+    postJSON("/api/account/logout", {}).then(function () {
+      toast("已退出登录", "ok");
+      $("cookie-field").hidden = false;
+      $("ta-cookie").value = "";
+      refreshStatus();
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function saveCookie() {
+    var cookie = $("ta-cookie").value.trim();
+    if (!cookie) { toast("先粘贴 Cookie", "err"); return; }
+    var btn = $("btn-save-cookie");
+    btn.disabled = true;
+    btn.textContent = "校验中…";
+    postJSON("/api/account/cookie", { cookie: cookie }).then(function (d) {
+      toast("登录成功：" + (d.user || ""), "ok");
+      $("ta-cookie").value = "";
+      $("cookie-field").hidden = true;
+      refreshStatus();
+    }).catch(function (e) {
+      toast("登录失败：" + e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = "保存并校验";
+    });
+  }
+
+  function saveSource() {
+    var name = $("in-off-name").value.trim();
+    var uid = $("in-off-uid").value.trim();
+    if (!name && !uid) { toast("昵称或 uid 至少填一个", "err"); return; }
+    if (name && !confirm("图源改为「" + name + "」会清空现有图库（旧来源的图不能复用）。继续？")) {
+      return;
+    }
+    var btn = $("btn-save-off");
+    btn.disabled = true;
+    postJSON("/api/settings", { official_screen_name: name, official_uid: uid })
+      .then(function (d) {
+        toast(d.message, "ok");
+        $("in-off-name").value = "";
+        $("in-off-uid").value = "";
+        refreshStatus();
+        loadImages();
+      }).catch(function (e) {
+        toast(e.message, "err");
+      }).finally(function () { btn.disabled = false; });
+  }
+
   /* ---------------- 动作 ---------------- */
   function startPost() {
     var body = {
@@ -393,6 +508,15 @@
     loadStatus();
   });
   $("btn-save-texts").addEventListener("click", saveTexts);
+  $("btn-load-topics").addEventListener("click", loadTopics);
+  $("btn-apply-topic").addEventListener("click", applyTopic);
+  $("sel-topic").addEventListener("dblclick", applyTopic);
+  $("btn-logout").addEventListener("click", logoutAccount);
+  $("btn-cancel-cookie").addEventListener("click", function () {
+    $("cookie-field").hidden = true;
+  });
+  $("btn-save-cookie").addEventListener("click", saveCookie);
+  $("btn-save-off").addEventListener("click", saveSource);
   $("btn-clear-log").addEventListener("click", function () {
     $("log-body").innerHTML = "";
   });
