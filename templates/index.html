@@ -128,10 +128,14 @@
         </div>
         <div class="card-body">
           <div class="field">
-            <label>拉取关注 <span class="note" id="follow-count">未拉取</span></label>
-            <div class="row-fetch">
-              <input type="number" id="in-follow-max" value="200" min="20" max="1000" placeholder="最多">
-              <button class="btn sm" id="btn-load-follows">拉取关注</button>
+            <label>数据源 <span class="note" id="follow-count">未拉取</span></label>
+            <div style="display:grid;grid-template-columns:1fr 1fr 76px;gap:10px">
+              <select id="in-fire-source">
+                <option value="followings">关注列表</option>
+                <option value="contacts">私信联系人</option>
+              </select>
+              <input type="number" id="in-follow-max" value="200" min="20" max="1000" placeholder="最多(仅关注)">
+              <button class="btn sm" id="btn-load-follows">拉取</button>
             </div>
           </div>
           <div class="field">

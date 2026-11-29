@@ -668,21 +668,37 @@
     updateFollowCount();
   }
 
+  function updateFireSource() {
+    var source = $("in-fire-source").value;
+    var isContacts = source === "contacts";
+    $("in-follow-max").disabled = isContacts;
+    $("in-follow-max").placeholder = isContacts ? "联系人固定 20 个" : "最多(仅关注)";
+  }
+
   function loadFollows() {
+    var source = $("in-fire-source").value;
     var max = parseInt($("in-follow-max").value, 10) || 200;
     var btn = $("btn-load-follows");
+    var label = source === "contacts" ? "私信联系人" : "关注";
     btn.disabled = true;
     btn.textContent = "拉取中…";
-    api("/api/followings?max=" + max).then(function (d) {
-      state.followList = d.items || [];
+    var url = source === "contacts" ? "/api/dm/contacts" : ("/api/followings?max=" + max);
+    api(url).then(function (d) {
+      var items;
+      if (source === "contacts") {
+        items = (d.contacts || []).map(function (c) { return { uid: c.uid, name: c.name }; });
+      } else {
+        items = d.items || [];
+      }
+      state.followList = items;
       state.followSelected = {};
       renderFollowList();
-      toast("已拉取 " + state.followList.length + " 个关注");
+      toast("已拉取 " + items.length + " 个" + label);
     }).catch(function (e) {
       toast("拉取失败：" + e.message, "err");
     }).finally(function () {
       btn.disabled = false;
-      btn.textContent = "拉取关注";
+      btn.textContent = "拉取";
     });
   }
 
@@ -906,6 +922,12 @@
   $("btn-checkin-stop").addEventListener("click", stopJob);
   $("btn-refresh-checkin").addEventListener("click", pollCheckin);
   $("btn-load-follows").addEventListener("click", loadFollows);
+  $("in-fire-source").addEventListener("change", function () {
+    updateFireSource();
+    state.followList = [];
+    state.followSelected = {};
+    renderFollowList();
+  });
   $("btn-add-selected").addEventListener("click", addSelectedToTargets);
   $("btn-clear-follow").addEventListener("click", clearFollowSelection);
   $("btn-add-uid").addEventListener("click", addUidTarget);
