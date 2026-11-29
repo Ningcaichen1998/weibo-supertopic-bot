@@ -1008,6 +1008,19 @@ def _record_fire(uid: str, name: str, text: str, success: bool, detail: str) -> 
         pass
 
 
+def _record_fetch(source: str, fetched: int, excluded: int, elapsed: float) -> None:
+    """记录一次拉取操作到专门日志文件 logs/fetch_YYYYMMDD.log。"""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        line = (f"{ts} | {source} | fetched={fetched} | "
+                f"excluded={excluded} | {elapsed:.2f}s\n")
+        with open(config.LOG_DIR / f"fetch_{datetime.now():%Y%m%d}.log",
+                  "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
 def _run_dm_fire(targets: list[dict], texts: list[str]) -> int:
     """给一组好友逐个发续火私信（文案随机选 1），完整记录每次结果。"""
     log = logging.getLogger("weibo.ui")
@@ -1070,6 +1083,7 @@ def _run_dm_fire(targets: list[dict], texts: list[str]) -> int:
 def api_dm_contacts():
     if not config.COOKIE:
         return jsonify({"ok": False, "error": "未登录，先填写 Cookie"}), 400
+    t0 = time.time()
     try:
         contacts = _client().list_contacts()
     except CookieExpired as exc:
@@ -1081,6 +1095,12 @@ def api_dm_contacts():
     target_uids = {t["uid"] for t in config.load_fire_targets()}
     excluded = sum(1 for c in contacts if c["uid"] in target_uids)
     contacts = [c for c in contacts if c["uid"] not in target_uids]
+
+    elapsed = time.time() - t0
+    _record_fetch("私信联系人", len(contacts), excluded, elapsed)
+    logging.getLogger("weibo.ui").info(
+        "拉取私信联系人：%d 个（排除续火目标 %d 个），耗时 %.2fs",
+        len(contacts), excluded, elapsed)
 
     return jsonify({"ok": True, "contacts": contacts, "excluded": excluded,
                     "targets": config.load_fire_targets(),
@@ -1098,6 +1118,7 @@ def api_followings():
         max_count = 200
     max_count = max(20, min(1000, max_count))
 
+    t0 = time.time()
     try:
         client = _client()
         result: list[dict] = []
@@ -1120,6 +1141,12 @@ def api_followings():
     target_uids = {t["uid"] for t in config.load_fire_targets()}
     excluded = sum(1 for x in result if x["uid"] in target_uids)
     result = [x for x in result if x["uid"] not in target_uids]
+
+    elapsed = time.time() - t0
+    _record_fetch(f"关注列表(上限{max_count})", len(result), excluded, elapsed)
+    logging.getLogger("weibo.ui").info(
+        "拉取关注列表：%d 个（排除续火目标 %d 个），耗时 %.2fs",
+        len(result), excluded, elapsed)
 
     return jsonify({"ok": True, "items": result, "total": len(result),
                     "excluded": excluded,
