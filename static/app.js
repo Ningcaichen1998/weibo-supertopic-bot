@@ -584,7 +584,7 @@
   }
 
   function shutdownApp() {
-    if (!confirm("确定要退出控制台进程吗？\n服务会立即停止，需要重新双击「启动-微博超话控制台.bat」才能再打开。")) {
+    if (!confirm("确定要执行「进程自杀」吗？\n服务会立即停止，需要重新双击「启动-微博超话控制台.bat」才能再打开。")) {
       return;
     }
     postJSON("/api/shutdown", {}).then(function () {
