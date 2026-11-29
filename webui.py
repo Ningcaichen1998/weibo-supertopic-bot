@@ -1122,14 +1122,13 @@ def api_followings():
     try:
         client = _client()
         result: list[dict] = []
+        total_number = 0
         page = 1
         while len(result) < max_count and page <= 60:
-            items = client.list_followings(page)
+            items, total_number = client.list_followings(page)
             if not items:
                 break
             result.extend(items)
-            if len(items) < 20:
-                break
             page += 1
         result = result[:max_count]
     except CookieExpired as exc:
@@ -1145,11 +1144,11 @@ def api_followings():
     elapsed = time.time() - t0
     _record_fetch(f"关注列表(上限{max_count})", len(result), excluded, elapsed)
     logging.getLogger("weibo.ui").info(
-        "拉取关注列表：%d 个（排除续火目标 %d 个），耗时 %.2fs",
-        len(result), excluded, elapsed)
+        "拉取关注列表：%d 个（总 %d，排除续火目标 %d 个），耗时 %.2fs",
+        len(result), total_number, excluded, elapsed)
 
     return jsonify({"ok": True, "items": result, "total": len(result),
-                    "excluded": excluded,
+                    "total_number": total_number, "excluded": excluded,
                     "targets": config.load_fire_targets()})
 
 

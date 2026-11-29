@@ -492,10 +492,11 @@ class WeiboClient:
             err = f"异常返回：{str(data)[:200]}"
         return {"success": False, "id": "", "message": err}
 
-    def list_followings(self, page: int = 1) -> list[dict]:
-        """拉关注列表（每页固定 20 个），返回 [{uid, name}]。
+    def list_followings(self, page: int = 1) -> tuple[list[dict], int]:
+        """拉关注列表，返回 (items, total_number)。
 
-        翻页用 page 递增；接口返回 total_number 表示关注总数。
+        注意：接口每页数量不固定（18~20 个），不能用「少于 20 个 = 最后一页」
+        来判断是否翻完，要用 total_number 或翻到 items 为空。
         """
         try:
             resp = self.session.get(FOLLOWINGS_API,
@@ -506,13 +507,14 @@ class WeiboClient:
 
         data = self._json(resp, "关注列表")
         users = data.get("users") or []
+        total = int(data.get("total_number") or 0)
         result = []
         for u in users:
             result.append({
                 "uid": str(u.get("idstr") or u.get("id") or ""),
                 "name": u.get("screen_name") or u.get("name") or "",
             })
-        return result
+        return result, total
 
     # ------------------------------------------------------------------
     # 3. 图片上传（接口方案用）
