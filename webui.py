@@ -22,7 +22,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_file, render_template
+from flask import Flask, jsonify, request, send_file, render_template, g
 
 import config
 import main as cli
@@ -36,6 +36,31 @@ try:
     app.json.ensure_ascii = False          # Flask 2.3+
 except Exception:                          # noqa: BLE001 - 老版本走配置项
     app.config["JSON_AS_ASCII"] = False
+
+
+@app.before_request
+def _before_full_log():
+    """完全日志开启时，记录请求起止信息。"""
+    if not _full_log["enabled"]:
+        return None
+    g._fl_start = time.time()
+    g._fl_body = request.get_data(as_text=True)[:2000]
+    return None
+
+
+@app.after_request
+def _after_full_log(resp):
+    """完全日志开启时，记录每个请求的完整信息（路径/参数/body/状态码/耗时）。"""
+    if _full_log["enabled"]:
+        start = getattr(g, "_fl_start", time.time())
+        elapsed = time.time() - start
+        body = getattr(g, "_fl_body", "")[:1000]
+        _full_log_write(
+            f"HTTP {request.method} {request.path} "
+            f"params={request.args.to_dict()} body={body!r} "
+            f"-> {resp.status_code} ({elapsed:.3f}s)")
+    return resp
+
 
 LOG_LEVEL_ORDER = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 SHORT_LEVEL = {"WARNING": "WARN", "CRITICAL": "CRIT"}
@@ -100,6 +125,23 @@ _checkin_lock = threading.Lock()
 _dm_fire = {"running": False, "finished": False, "total": 0, "done": 0,
             "success": 0, "error": "", "items": []}
 _dm_fire_lock = threading.Lock()
+
+# 完全日志（调试功能）：开启后记录所有 HTTP 请求 + 用户操作 + DEBUG 程序日志
+_full_log = {"enabled": False}
+_full_log_lock = threading.Lock()
+
+
+def _full_log_write(message: str, level: str = "INFO") -> None:
+    """写完全日志文件 logs/full_YYYYMMDD.log（带毫秒时间戳）。"""
+    if not _full_log["enabled"]:
+        return
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    try:
+        with open(config.LOG_DIR / f"full_{datetime.now():%Y%m%d}.log",
+                  "a", encoding="utf-8") as f:
+            f.write(f"{ts} | {level} | {message}\n")
+    except OSError:
+        pass
 
 
 def _start_job(kind: str, title: str, target) -> tuple[bool, str]:
@@ -721,6 +763,38 @@ def api_shutdown():
 def api_cache_clear():
     _cache.clear()
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# 完全日志（调试功能）
+# ---------------------------------------------------------------------------
+@app.get("/api/debug/full_log")
+def api_debug_full_log_status():
+    return jsonify({"enabled": _full_log["enabled"]})
+
+
+@app.post("/api/debug/full_log")
+def api_debug_full_log_toggle():
+    payload = request.get_json(silent=True) or {}
+    enabled = bool(payload.get("enabled"))
+    with _full_log_lock:
+        _full_log["enabled"] = enabled
+    # 开启时降到 DEBUG 记录更详细程序日志，关闭恢复 INFO
+    logging.getLogger("weibo").setLevel(logging.DEBUG if enabled else logging.INFO)
+    logging.getLogger("weibo.ui").warning("完全日志已%s", "开启" if enabled else "关闭")
+    _full_log_write(f"完全日志{'开启' if enabled else '关闭'}")
+    return jsonify({"ok": True, "enabled": enabled})
+
+
+@app.post("/api/debug/action")
+def api_debug_action():
+    """前端上报用户操作，完全日志开启时记录。"""
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get("action") or "")
+    detail = str(payload.get("detail") or "")
+    if _full_log["enabled"] and action:
+        _full_log_write(f"用户操作 | {action} | {detail}")
+    return jsonify({"ok": True, "recorded": _full_log["enabled"] and bool(action)})
 
 
 # ---------------------------------------------------------------------------

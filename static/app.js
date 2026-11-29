@@ -394,6 +394,60 @@
     });
   }
 
+  /* ---------------- 完全日志（调试） ---------------- */
+  var fullLogEnabled = false;
+
+  function renderFullLogBtn() {
+    var btn = $("btn-full-log");
+    btn.textContent = "完全日志：" + (fullLogEnabled ? "开" : "关");
+    btn.style.color = fullLogEnabled ? "#38d996" : "";
+    btn.style.borderColor = fullLogEnabled ? "#2c5d49" : "";
+  }
+
+  function recordAction(action, detail) {
+    if (!fullLogEnabled) return;
+    postJSON("/api/debug/action", { action: action, detail: detail }).catch(function () {});
+  }
+
+  function toggleFullLog() {
+    var target = !fullLogEnabled;
+    postJSON("/api/debug/full_log", { enabled: target }).then(function (d) {
+      fullLogEnabled = !!d.enabled;
+      renderFullLogBtn();
+      toast("完全日志已" + (fullLogEnabled ? "开启" : "关闭"), fullLogEnabled ? "ok" : "");
+    }).catch(function (e) {
+      toast(e.message, "err");
+    });
+  }
+
+  function loadFullLogState() {
+    api("/api/debug/full_log").then(function (d) {
+      fullLogEnabled = !!d.enabled;
+      renderFullLogBtn();
+    }).catch(function () { /* 忽略 */ });
+  }
+
+  // 用户操作监听：点击 / 输入（change）都上报
+  document.addEventListener("click", function (e) {
+    if (!fullLogEnabled) return;
+    var el = e.target;
+    if (!el || !el.tagName) return;
+    var id = el.id || "";
+    var text = (el.textContent || "").trim().slice(0, 40).replace(/\s+/g, " ");
+    recordAction("click", el.tagName + (id ? "#" + id : "") + " " + text);
+  });
+  document.addEventListener("change", function (e) {
+    if (!fullLogEnabled) return;
+    var el = e.target;
+    if (!el || !el.tagName) return;
+    var id = el.id || "";
+    var val = "";
+    if (el.type === "checkbox") val = el.checked ? "勾选" : "取消";
+    else if (el.tagName === "SELECT") val = el.value || "";
+    else val = String(el.value || "").slice(0, 40);
+    recordAction("change", el.tagName + "#" + id + " = " + val);
+  });
+
   /* ---------------- User-Agent ---------------- */
   function renderUA(cfg) {
     var sel = $("in-ua");
@@ -966,6 +1020,7 @@
       $("log-title").textContent = "运行日志";
     }
   });
+  $("btn-full-log").addEventListener("click", toggleFullLog);
 
   document.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") startPost();
@@ -980,6 +1035,7 @@
   loadLogFiles();
   loadTargets();
   pollFire();
+  loadFullLogState();
   setInterval(pollLogs, 1000);
   setInterval(loadStatus, 8000);
   setInterval(pollCheckin, 1500);
