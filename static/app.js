@@ -51,6 +51,7 @@
     $("btn-post").disabled = busy;
     $("btn-fetch").disabled = busy;
     $("btn-save-ua").disabled = busy;
+    $("btn-checkin").disabled = busy;
     $("btn-stop").disabled = !busy;
     var pill = $("pill-job");
     if (busy) {
@@ -448,6 +449,68 @@
       }).finally(function () { btn.disabled = false; });
   }
 
+  /* ---------------- 超话签到 ---------------- */
+  function renderCheckin(d) {
+    var list = $("checkin-list");
+    var total = d.total || 0;
+    var done = d.done || 0;
+    var success = d.success || 0;
+
+    $("btn-checkin-stop").disabled = !d.running;
+    $("btn-checkin").disabled = d.running || $("btn-post").disabled;
+
+    if (d.running) {
+      $("checkin-hint").textContent = "签到中 " + done + "/" + total;
+    } else if (d.finished) {
+      $("checkin-hint").textContent = "已签到 " + success + "/" + (done || total);
+    } else {
+      $("checkin-hint").textContent = total ? ("共 " + total + " 个") : "—";
+    }
+
+    var items = d.items || [];
+    if (!items.length && !d.running && !d.error) {
+      list.innerHTML = '<div class="empty">还没有签到记录<br>点「开始签到」自动拉取关注的全部超话并逐个签到</div>';
+      return;
+    }
+    if (d.error && !items.length) {
+      list.innerHTML = '<div class="empty"><b>签到中断</b>' + d.error + "</div>";
+      return;
+    }
+
+    var html = "";
+    items.forEach(function (it) {
+      var ok = it.success;
+      html +=
+        '<div class="ck-item">' +
+        '<span class="ck-flag ' + (ok ? "ok" : "bad") + '">' + (ok ? "✓" : "✕") + "</span>" +
+        '<div class="ck-info">' +
+        '<div class="ck-name">' + it.name + "</div>" +
+        '<div class="ck-msg ' + (ok ? "" : "bad") + '">' + (it.message || "") + "</div>" +
+        "</div></div>";
+    });
+    if (d.error) {
+      html += '<div class="ck-err">' + d.error + "</div>";
+    }
+    list.innerHTML = html;
+    list.scrollTop = list.scrollHeight;
+  }
+
+  function pollCheckin() {
+    api("/api/checkin/result").then(renderCheckin).catch(function () { /* 忽略 */ });
+  }
+
+  function startCheckin() {
+    $("btn-checkin").disabled = true;
+    postJSON("/api/checkin", {}).then(function () {
+      state.wasRunning = true;
+      setBusy(true, "超话签到");
+      toast("开始签到…", "ok");
+    }).catch(function (e) {
+      $("btn-checkin").disabled = false;
+      toast(e.message, "err");
+    });
+  }
+
   /* ---------------- 动作 ---------------- */
   function startPost() {
     var body = {
@@ -517,6 +580,9 @@
   });
   $("btn-save-cookie").addEventListener("click", saveCookie);
   $("btn-save-off").addEventListener("click", saveSource);
+  $("btn-checkin").addEventListener("click", startCheckin);
+  $("btn-checkin-stop").addEventListener("click", stopJob);
+  $("btn-refresh-checkin").addEventListener("click", pollCheckin);
   $("btn-clear-log").addEventListener("click", function () {
     $("log-body").innerHTML = "";
   });
@@ -534,6 +600,8 @@
   loadImages();
   loadTexts();
   pollLogs();
+  pollCheckin();
   setInterval(pollLogs, 1000);
   setInterval(loadStatus, 8000);
+  setInterval(pollCheckin, 1500);
 })();

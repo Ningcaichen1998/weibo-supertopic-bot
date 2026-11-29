@@ -97,6 +97,27 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>超话签到</h2>
+          <span class="hint" id="checkin-hint">—</span>
+          <div class="spacer"></div>
+          <button class="btn sm" id="btn-refresh-checkin">刷新</button>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label>一键给所有关注的超话签到 <span class="note" id="checkin-note">签到可提升超话等级</span></label>
+            <div class="btn-row">
+              <button class="btn primary" id="btn-checkin">开始签到</button>
+              <button class="btn danger" id="btn-checkin-stop" disabled>停止</button>
+            </div>
+          </div>
+          <div class="checkin-list" id="checkin-list">
+            <div class="empty">还没有签到记录<br>点「开始签到」自动拉取关注的全部超话并逐个签到</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>发帖控制</h2>
           <div class="spacer"></div>
           <span class="hint" id="engine-hint">auto</span>

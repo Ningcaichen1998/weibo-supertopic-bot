@@ -46,6 +46,10 @@ HOME = "https://weibo.com/"
 PROFILE_API = "https://weibo.com/ajax/profile/info"
 PAGE_DETAIL = "https://weibo.com/page/{cid}"          # 超话新版 H5 入口，meta 里有名字
 MY_TOPICS_API = "https://weibo.com/ajax_proxy/chaohua/pcmain/objs"  # 经常访问的超话
+FOLLOWED_TOPICS_API = "https://weibo.com/ajax/profile/topicContent"  # 关注的超话（翻页）
+FOLLOWED_TABID = "231093_-_chaohua"
+CHECKIN_API = "https://weibo.com/p/aj/general/button"  # 老版 ajax 代理（超话签到）
+CHECKIN_INNER_API = "http://i.huati.weibo.com/aj/super/checkin"  # 真实签到接口
 UPDATE_API = "https://weibo.com/ajax/statuses/update"  # 新版发帖
 LEGACY_PROXY = "https://weibo.com/p/aj/proxy"          # 老版超话 ajax 代理
 LEGACY_API_CODE = "http://i.huati.weibo.com/aj/super/create"
@@ -324,6 +328,99 @@ class WeiboClient:
                 "desc": (item.get("desc") or "").strip().replace("\n", " ")[:60],
             })
         return result
+
+    # ------------------------------------------------------------------
+    # 2.5 关注的超话（全部）+ 超话签到
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _topic_id_from(oid: str, link: str) -> str:
+        """从 oid / link 里提取超话 ID，供签到接口用。
+
+        参考 48tools：oid 形如 "1022:100808xxx" 或 "100808xxx"，
+        签到接口的 id 取冒号后的部分；没有 oid 就从 link 里抠 100808。
+        """
+        if oid:
+            if ":" in oid:
+                return oid.split(":", 1)[1]
+            cid = extract_container_id(oid)
+            if cid:
+                return cid
+            return oid
+        return extract_container_id(link)
+
+    def list_followed_topics(self, page: int = 1) -> dict:
+        """拉取「关注的全部超话」（topicContent 接口，按页返回）。
+
+        返回 {"total_number": int, "items": [{"name","id","link","pic","desc"}]}。
+        这是 48tools 的列表数据源；每页 20 条左右，page 递增直到 items 为空。
+        注意：未登录 / Cookie 失效时接口返回 {"ok":-100,"url":".../login.php"}。
+        """
+        params = {"tabid": FOLLOWED_TABID, "page": int(page)}
+        try:
+            resp = self.session.get(FOLLOWED_TOPICS_API, params=params,
+                                    timeout=self.timeout, headers=self._headers())
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"拉取关注超话失败：{exc}")
+
+        data = self._json(resp, "关注超话列表")
+
+        # 未登录判定：ok=-100 且带 login.php 跳转
+        if str(data.get("ok")) == "-100" and "login" in str(data.get("url") or "").lower():
+            raise CookieExpired("关注超话接口返回未登录（ok=-100），Cookie 已失效")
+
+        if str(data.get("ok")) != "1":
+            raise WeiboAPIError(
+                f"关注超话接口异常（ok={data.get('ok')}）：{str(data.get('url') or '')[:80]}")
+
+        body = data.get("data") or {}
+        items = []
+        for item in body.get("list") or []:
+            oid = str(item.get("oid") or "")
+            link = str(item.get("link") or "")
+            items.append({
+                "name": str(item.get("title") or "").strip(),
+                "id": self._topic_id_from(oid, link),
+                "link": link,
+                "pic": str(item.get("pic") or ""),
+                "desc": str(item.get("content1") or item.get("intro") or "").strip(),
+            })
+        return {"total_number": int(body.get("total_number") or 0),
+                "items": items}
+
+    def checkin_topic(self, topic_id: str) -> dict:
+        """给单个超话签到，返回 {"code","msg","message","success"}。
+
+        成功 code=100000，提示在 data.alert_title + data.alert_subtitle；
+        失败看 msg。参考 48tools 的 requestTopicCheckin。
+        """
+        params = {"api": CHECKIN_INNER_API, "id": topic_id}
+        try:
+            resp = self.session.get(CHECKIN_API, params=params,
+                                    timeout=self.timeout,
+                                    headers=self._headers(referer="https://weibo.com/"))
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"签到请求失败：{exc}")
+
+        data = self._json(resp, f"超话签到({topic_id})")
+        code = data.get("code")
+        try:
+            code_num = int(code)
+        except (TypeError, ValueError):
+            code_num = -1
+
+        inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+        msg = str(data.get("msg") or "")
+        message = ""
+        if code_num == 100000:
+            message = " ".join(str(x) for x in (
+                inner.get("alert_title"), inner.get("alert_subtitle")) if x).strip()
+            if not message:
+                message = inner.get("tipMessage") or "签到成功"
+        else:
+            message = msg or inner.get("alert_subtitle") or inner.get("tipMessage") or "签到失败"
+
+        return {"code": code_num, "msg": msg, "message": message,
+                "success": code_num == 100000}
 
     # ------------------------------------------------------------------
     # 3. 图片上传（接口方案用）

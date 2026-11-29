@@ -89,6 +89,11 @@ _job = {"kind": None, "title": "", "running": False,
         "started": "", "exit_code": None, "done": 0}
 _job_lock = threading.Lock()
 
+# 超话签到进度（结构化，给前端渲染结果列表）
+_checkin = {"running": False, "finished": False, "total": 0, "done": 0,
+            "success": 0, "error": "", "items": []}
+_checkin_lock = threading.Lock()
+
 
 def _start_job(kind: str, title: str, target) -> tuple[bool, str]:
     with _job_lock:
@@ -604,6 +609,44 @@ def api_account_cookie():
 # ---------------------------------------------------------------------------
 # 超话：拉取我的超话 / 选择目标
 # ---------------------------------------------------------------------------
+def _list_all_followed_topics(client: WeiboClient) -> list[dict]:
+    """翻页拉取「关注的全部超话」，去重后返回统一结构。
+
+    优先用 topicContent（关注的全部），翻页直到 items 为空；
+    拿不到就回退 pcmain/objs（经常访问，≤10）。
+    """
+    seen: dict[str, dict] = {}
+    page = 1
+    try:
+        while page <= 100:
+            data = client.list_followed_topics(page)
+            items = data.get("items") or []
+            if not items:
+                break
+            for it in items:
+                key = it.get("id") or it.get("name") or it.get("link")
+                if key and key not in seen:
+                    seen[key] = it
+            if not (data.get("total_number") or 0) or len(items) < 20:
+                # 总数为 0 或一页不足 20，多半已经是最后一页
+                break
+            page += 1
+    except (CookieExpired, WeiboAPIError):
+        if not seen:
+            raise
+        # 已经拉到部分，就用已有的（接口中断不致命）
+        logging.getLogger("weibo.ui").warning(
+            "关注超话翻页中断，已拉到 %d 个，用已有数据", len(seen))
+
+    result = list(seen.values())
+    if not result:
+        # 回退：经常访问的超话
+        for it in client.list_my_topics(10):
+            if it.get("id") and it["id"] not in seen:
+                result.append(it)
+    return result
+
+
 @app.get("/api/topics")
 def api_topics():
     if not config.COOKIE:
@@ -613,7 +656,7 @@ def api_topics():
         ok, message = client.validate_cookie()
         if not ok:
             return jsonify({"ok": False, "error": "Cookie 校验失败：" + message}), 401
-        items = client.list_my_topics(10)
+        items = _list_all_followed_topics(client)
     except CookieExpired as exc:
         return jsonify({"ok": False, "error": f"Cookie 失效：{exc}"}), 401
     except WeiboAPIError as exc:
@@ -653,6 +696,106 @@ def api_topic_select():
     logging.getLogger("weibo.ui").info("目标超话已切换为：%s", topic.get("name", cid))
     return jsonify({"ok": True,
                     "topic": {"id": cid, "name": topic.get("name", "")}})
+
+
+# ---------------------------------------------------------------------------
+# 超话签到（参考 48tools）
+# ---------------------------------------------------------------------------
+def _run_checkin() -> int:
+    """批量签到所有关注的超话，实时更新 _checkin 进度。"""
+    log = logging.getLogger("weibo.ui")
+    with _checkin_lock:
+        _checkin.update(running=True, finished=False, total=0, done=0,
+                        success=0, error="", items=[])
+
+    try:
+        client = _client()
+        try:
+            topics = _list_all_followed_topics(client)
+        except CookieExpired as exc:
+            with _checkin_lock:
+                _checkin["error"] = f"Cookie 失效：{exc}"
+            log.error("签到中断：Cookie 失效（%s）", exc)
+            return 2
+        except WeiboAPIError as exc:
+            with _checkin_lock:
+                _checkin["error"] = f"拉取超话失败：{exc}"
+            log.error("签到中断：拉取超话失败（%s）", exc)
+            return 1
+        with _checkin_lock:
+            _checkin["total"] = len(topics)
+        if not topics:
+            with _checkin_lock:
+                _checkin["error"] = "没有拉到关注的超话"
+            log.warning("没有拉到关注的超话，签到结束")
+            return 0
+
+        log.info("开始签到：共 %d 个关注超话", len(topics))
+        for idx, t in enumerate(topics, 1):
+            if config.STOP_REQUESTED:
+                log.warning("收到停止指令，签到中断（已完成 %d/%d）", idx - 1, len(topics))
+                break
+            try:
+                res = client.checkin_topic(t["id"])
+                item = {"name": t["name"], "id": t["id"], "success": res["success"],
+                        "message": res["message"], "code": res["code"]}
+            except CookieExpired as exc:
+                with _checkin_lock:
+                    _checkin["error"] = f"Cookie 失效：{exc}"
+                log.error("签到中断：Cookie 失效（%s）", exc)
+                return 2
+            except WeiboAPIError as exc:
+                item = {"name": t["name"], "id": t["id"], "success": False,
+                        "message": f"接口错误：{exc}", "code": -1}
+                log.warning("签到失败 %s：%s", t["name"], exc)
+
+            with _checkin_lock:
+                _checkin["items"].append(item)
+                _checkin["done"] = idx
+                if item["success"]:
+                    _checkin["success"] += 1
+
+            if item["success"]:
+                log.info("✅ [%d/%d] %s：%s", idx, len(topics), t["name"], item["message"])
+            else:
+                log.info("⚠ [%d/%d] %s：%s", idx, len(topics), t["name"], item["message"])
+
+            if idx < len(topics):
+                time.sleep(1.3)          # 每次签到间留间隔，降低风控概率
+
+        done, total = _checkin["done"], _checkin["total"]
+        log.info("签到结束：成功 %d / 处理 %d", _checkin["success"], done or total)
+        return 0
+    finally:
+        with _checkin_lock:
+            _checkin["running"] = False
+            _checkin["finished"] = True
+
+
+@app.post("/api/checkin")
+def api_checkin():
+    if not config.COOKIE:
+        return jsonify({"ok": False, "error": "未登录，先填写 Cookie"}), 400
+    try:
+        client = _client()
+        ok, message = client.validate_cookie()
+        if not ok:
+            return jsonify({"ok": False, "error": "Cookie 校验失败：" + message}), 401
+    except CookieExpired as exc:
+        return jsonify({"ok": False, "error": f"Cookie 失效：{exc}"}), 401
+    except WeiboAPIError as exc:
+        return jsonify({"ok": False, "error": f"校验失败：{exc}"}), 400
+
+    ok, err = _start_job("checkin", "超话签到", _run_checkin)
+    if not ok:
+        return jsonify({"ok": False, "error": err}), 409
+    return jsonify({"ok": True})
+
+
+@app.get("/api/checkin/result")
+def api_checkin_result():
+    with _checkin_lock:
+        return jsonify(dict(_checkin))
 
 
 # ---------------------------------------------------------------------------
