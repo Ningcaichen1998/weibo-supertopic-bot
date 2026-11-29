@@ -144,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         if not config.COOKIE:
             log.error("WEIBO_COOKIE 为空，先填 Cookie")
             return 1
-        from image_source import OfficialImageSource
+        from image_source import OfficialImageSource, active_image_dir
         client = WeiboClient(cookie=config.COOKIE, timeout=config.REQUEST_TIMEOUT,
                              user_agent=config.USER_AGENT, debug_raw=args.verbose)
         source = OfficialImageSource(client, config)
@@ -180,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         log.info("✅ 抓图完成：新增 %d 张，图库合计 %d 张 → %s",
-                 result["downloaded"], result["total"], config.IMAGE_PATH)
+                 result["downloaded"], result["total"], active_image_dir(config))
         return 0
 
     # 1) 配置体检

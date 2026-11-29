@@ -26,7 +26,7 @@ from flask import Flask, jsonify, request, send_file, render_template, g
 
 import config
 import main as cli
-from image_source import load_manifest, load_official_images
+from image_source import load_manifest, load_official_images, active_image_dir
 from logger_setup import register_extra_handler, setup_logging
 from state import DailyState
 from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
@@ -479,7 +479,7 @@ def api_images():
     account = manifest.get("account") or {}
     items = []
     for pid, meta in (manifest.get("images") or {}).items():
-        f = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+        f = active_image_dir(config) / (meta.get("file") or f"{pid}.jpg")
         if not f.is_file():
             continue
         items.append({
@@ -494,7 +494,7 @@ def api_images():
         })
     items.sort(key=lambda x: x["created_at"], reverse=True)
     return jsonify({"items": items, "total": len(items), "account": account,
-                    "dir": str(config.IMAGE_PATH)})
+                    "dir": str(active_image_dir(config))})
 
 
 @app.get("/api/media/<pid>")
@@ -503,7 +503,7 @@ def api_media(pid: str):
         return jsonify({"ok": False, "error": "非法文件名"}), 400
     manifest = _official_manifest()
     meta = (manifest.get("images") or {}).get(pid) or {}
-    path = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+    path = active_image_dir(config) / (meta.get("file") or f"{pid}.jpg")
     if not path.is_file():
         return jsonify({"ok": False, "error": "文件不存在"}), 404
     return send_file(path, max_age=3600)
@@ -515,11 +515,11 @@ def api_thumb(pid: str):
         return jsonify({"ok": False, "error": "非法文件名"}), 400
     manifest = _official_manifest()
     meta = (manifest.get("images") or {}).get(pid) or {}
-    src = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+    src = active_image_dir(config) / (meta.get("file") or f"{pid}.jpg")
     if not src.is_file():
         return jsonify({"ok": False, "error": "文件不存在"}), 404
 
-    thumb_dir = Path(config.IMAGE_PATH) / "_thumbs"
+    thumb_dir = active_image_dir(config) / "_thumbs"
     thumb = thumb_dir / f"{src.stem}_360.jpg"
     if not thumb.exists() or thumb.stat().st_mtime < src.stat().st_mtime:
         try:
@@ -561,7 +561,7 @@ def api_delete_image(pid: str):
     if not meta:
         return jsonify({"ok": False, "error": "manifest 里没有这张"}), 404
     save_manifest(manifest, config)
-    f = Path(config.IMAGE_PATH) / (meta.get("file") or f"{pid}.jpg")
+    f = active_image_dir(config) / (meta.get("file") or f"{pid}.jpg")
     f.unlink(missing_ok=True)
     return jsonify({"ok": True, "total": len(manifest.get("images") or {})})
 
@@ -705,9 +705,10 @@ def api_settings_set():
             config.OFFICIAL_UID = new_uid
             config.write_env_value("OFFICIAL_SCREEN_NAME", new_name)
             config.write_env_value("OFFICIAL_UID", new_uid)
-            _clear_image_library()
+            # 不清空旧图库：每个博主一个文件夹，切换后直接复用，下次切回来还在
+            _cache.clear()
             label = new_name or f"uid {new_uid}"
-            messages.append(f"图库来源已改为「{label}」，旧图库已清空，请重新抓取")
+            messages.append(f"图库来源已改为「{label}」，各博主图库独立保存、互不清空")
         else:
             messages.append("图库来源没有变化")
 
@@ -1319,12 +1320,12 @@ def api_dm_fire_history():
 
 
 # ---------------------------------------------------------------------------
-# 图库来源：改账号并清空旧图库
+# 图库：清空当前博主的图库（手动清空用；切换图源不再调用）
 # ---------------------------------------------------------------------------
 def _clear_image_library() -> None:
-    from image_source import manifest_path
+    from image_source import manifest_path, active_image_dir
     manifest_path(config).unlink(missing_ok=True)
-    image_dir = Path(config.IMAGE_PATH)
+    image_dir = active_image_dir(config)
     for sub in ("_thumbs", "_upload"):
         shutil.rmtree(image_dir / sub, ignore_errors=True)
     for f in image_dir.glob("*"):

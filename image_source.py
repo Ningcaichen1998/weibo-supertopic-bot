@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,11 +81,81 @@ class OfficialImage:
 # ---------------------------------------------------------------------------
 # manifest 读写
 # ---------------------------------------------------------------------------
+def _sanitize_name(name: str) -> str:
+    """把昵称转成安全的文件夹名。"""
+    name = re.sub(r'[\\/:*?"<>|\s]', "_", name or "").strip("_")
+    return name[:60] or "_default"
+
+
+def active_image_dir(cfg=config) -> Path:
+    """当前图源博主的图片目录：images/<uid>/（无 uid 时用昵称）。
+
+    每个博主一个文件夹，切换图源时不清空旧博主的图，下次切回来直接复用。
+    """
+    uid = (getattr(cfg, "OFFICIAL_UID", "") or "").strip()
+    if uid:
+        return Path(cfg.IMAGE_PATH) / uid
+    name = (getattr(cfg, "OFFICIAL_SCREEN_NAME", "") or "").strip()
+    return Path(cfg.IMAGE_PATH) / (_sanitize_name(name) if name else "_default")
+
+
 def manifest_path(cfg=config) -> Path:
-    return Path(cfg.IMAGE_PATH) / MANIFEST_NAME
+    return active_image_dir(cfg) / MANIFEST_NAME
+
+
+_migrated = False
+
+
+def migrate_legacy_library(cfg=config) -> None:
+    """把旧的 images/ 根目录图库一次性迁移到按博主分文件夹的新结构。
+
+    旧结构：images/_official_manifest.json + images/<pid>.jpg
+    新结构：images/<uid 或昵称>/_official_manifest.json + images/<uid>/<pid>.jpg
+    """
+    global _migrated
+    if _migrated:
+        return
+    _migrated = True
+
+    legacy_manifest = Path(cfg.IMAGE_PATH) / MANIFEST_NAME
+    if not legacy_manifest.exists():
+        return
+    try:
+        data = json.loads(legacy_manifest.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return
+
+    account = data.get("account") or {}
+    uid = str(account.get("uid") or "").strip()
+    name = str(account.get("screen_name") or "").strip()
+    if not uid and not name:
+        return
+
+    target_dir = Path(cfg.IMAGE_PATH) / (uid or _sanitize_name(name))
+    if (target_dir / MANIFEST_NAME).exists():
+        return                              # 已迁移过，跳过
+
+    # 迁移后把 uid 写回 config，让 active_image_dir 用 uid（和迁移目标一致）
+    if uid and not (getattr(cfg, "OFFICIAL_UID", "") or "").strip():
+        cfg.OFFICIAL_UID = uid
+        write_env = getattr(cfg, "write_env_value", None)
+        if callable(write_env):
+            write_env("OFFICIAL_UID", uid)
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    legacy_manifest.rename(target_dir / MANIFEST_NAME)
+    for f in Path(cfg.IMAGE_PATH).glob("*"):
+        if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES:
+            f.rename(target_dir / f.name)
+    # 缓存目录（缩略图/上传压缩）直接丢弃，可重新生成
+    for sub in ("_thumbs", "_upload"):
+        shutil.rmtree(Path(cfg.IMAGE_PATH) / sub, ignore_errors=True)
+    logging.getLogger("weibo.images").info(
+        "旧图库已迁移到按博主分文件夹：%s", target_dir)
 
 
 def load_manifest(cfg=config) -> dict:
+    migrate_legacy_library(cfg)
     path = manifest_path(cfg)
     if not path.exists():
         return {"account": {}, "images": {}}
@@ -109,7 +180,7 @@ def save_manifest(data: dict, cfg=config) -> None:
 # 供 poster 调用：只返回「官方来源 + 已登记 + 文件在盘上」的图
 # ---------------------------------------------------------------------------
 def load_official_images(cfg=config) -> list[Path]:
-    image_dir = Path(cfg.IMAGE_PATH)
+    image_dir = active_image_dir(cfg)
     data = load_manifest(cfg)
     verified: list[Path] = []
     for pid, meta in (data.get("images") or {}).items():
@@ -269,7 +340,7 @@ class OfficialImageSource:
     # -- 3. 下载落盘 -----------------------------------------------------
     def download(self, images: list[OfficialImage], limit: int = 0,
                  on_progress=None) -> dict:
-        image_dir = Path(self.cfg.IMAGE_PATH)
+        image_dir = active_image_dir(self.cfg)
         image_dir.mkdir(parents=True, exist_ok=True)
         data = load_manifest(self.cfg)
         data["account"] = self.account
@@ -428,7 +499,7 @@ def _cli() -> int:
         return 1
 
     log.info("完成：新增 %d 张，图库合计 %d 张 → %s",
-             result["downloaded"], result["total"], config.IMAGE_PATH)
+             result["downloaded"], result["total"], active_image_dir(config))
     return 0
 
 
