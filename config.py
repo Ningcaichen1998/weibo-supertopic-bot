@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -188,15 +189,54 @@ OFFICIAL_UID: str = _str("OFFICIAL_UID")
 # --------------------------------------------------------------------------
 # 4c. 私信续火（给好友每天发一条私信保火苗）
 # --------------------------------------------------------------------------
-# 要续火的好友 uid，逗号分隔（留空 = 在控制台里手动选择）
+# 要续火的好友 uid，逗号分隔（兼容旧格式；新目标存 fire_targets.json）
 FIRE_UID: str = _str("FIRE_UID")
-# 续火私信内容
+# 续火私信文案：多行，一行一条，发送时随机选 1
 FIRE_TEXT: str = _str("FIRE_TEXT", "🔥")
+
+FIRE_TARGETS_FILE: Path = BASE_DIR / "fire_targets.json"
+
+
+def fire_text_list() -> list[str]:
+    """续火文案列表（多行解析，空则回落到 🔥）。
+
+    .env 里多行用 \\n 字面量表示，这里先还原成真换行再按行拆。
+    """
+    raw = FIRE_TEXT.replace("\\n", "\n")
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    return lines or ["🔥"]
+
+
+def load_fire_targets() -> list[dict]:
+    """读续火目标列表（fire_targets.json：uid + name）。
+
+    文件不存在时兼容从 FIRE_UID 初始化（只有 uid，name 为空）。
+    注意：这里直接解析 FIRE_UID 字符串，不要再调 fire_uid_list()（会递归）。
+    """
+    if FIRE_TARGETS_FILE.exists():
+        try:
+            data = json.loads(FIRE_TARGETS_FILE.read_text(encoding="utf-8"))
+            targets = data.get("targets") or []
+            out = [{"uid": str(t.get("uid")), "name": str(t.get("name") or "")}
+                   for t in targets if t.get("uid")]
+            if out:
+                return out
+        except (ValueError, OSError):
+            pass
+    return [{"uid": u.strip(), "name": ""} for u in FIRE_UID.split(",") if u.strip()]
+
+
+def save_fire_targets(targets: list[dict]) -> None:
+    """把续火目标列表写入 fire_targets.json。"""
+    data = {"targets": [{"uid": str(t.get("uid")), "name": str(t.get("name") or "")}
+                        for t in targets if t.get("uid")]}
+    FIRE_TARGETS_FILE.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def fire_uid_list() -> list[str]:
-    """把 FIRE_UID 解析成去重后的 uid 列表。"""
-    return [u.strip() for u in FIRE_UID.split(",") if u.strip()]
+    """续火目标 uid 列表（主数据源 fire_targets.json，兼容 FIRE_UID）。"""
+    return [t["uid"] for t in load_fire_targets()]
 
 # True = 只允许用官方来源、且已在 manifest 登记的图；
 #        目录里手工丢进来的图一律不用（默认，符合「配图必须来自官微」的要求）

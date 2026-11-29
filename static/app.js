@@ -9,8 +9,9 @@
     autoscroll: true,
     wasRunning: false,
     viewingFile: "",
-    fireContacts: [],
-    fireSelected: {},
+    followList: [],
+    followSelected: {},
+    targets: [],
     levelOf: {}
   };
 
@@ -632,62 +633,136 @@
   }
 
   /* ---------------- 私信续火 ---------------- */
-  function updateFireCount() {
-    var n = Object.keys(state.fireSelected).length;
-    $("fire-count").textContent = n ? ("已选 " + n + " 个") : "未选择";
+  function updateFollowCount() {
+    var total = state.followList.length;
+    var sel = Object.keys(state.followSelected).length;
+    $("follow-count").textContent = total ? ("已拉取 " + total + " 个") : "未拉取";
+    $("follow-sel").textContent = sel ? ("已勾选 " + sel + " 个") : "勾选后点下方添加";
   }
 
-  function renderFireList() {
-    var box = $("fire-list");
-    if (!state.fireContacts.length) {
-      box.innerHTML = '<div class="empty">没有拉到联系人<br>确认已登录且有过私信往来</div>';
-      updateFireCount();
+  function renderFollowList() {
+    var box = $("follow-list");
+    var kw = ($("in-follow-search").value || "").trim().toLowerCase();
+    var list = state.followList.filter(function (c) {
+      if (!kw) return true;
+      return (c.name || "").toLowerCase().indexOf(kw) >= 0 ||
+             (c.uid || "").indexOf(kw) >= 0;
+    });
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">' +
+        (state.followList.length ? "没有匹配的关注" : "点「拉取关注」加载关注列表") + "</div>";
+      updateFollowCount();
       return;
     }
     var html = "";
-    state.fireContacts.forEach(function (c) {
-      var checked = state.fireSelected[c.uid] ? "checked" : "";
-      var last = (c.last_at || "").replace(/ \+0800 \d{4}$/, "").slice(0, 16);
+    list.forEach(function (c) {
+      var checked = state.followSelected[c.uid] ? "checked" : "";
       html +=
         '<label class="fire-item">' +
         '<input type="checkbox" data-uid="' + c.uid + '" ' + checked + '>' +
         '<span class="nm">' + c.name + "</span>" +
-        '<span class="lt">' + (last || "") + "</span>" +
+        '<span class="lt">' + c.uid + "</span>" +
         "</label>";
     });
     box.innerHTML = html;
-    updateFireCount();
+    updateFollowCount();
   }
 
-  function loadContacts() {
-    var btn = $("btn-load-contacts");
+  function loadFollows() {
+    var max = parseInt($("in-follow-max").value, 10) || 200;
+    var btn = $("btn-load-follows");
     btn.disabled = true;
     btn.textContent = "拉取中…";
-    api("/api/dm/contacts").then(function (d) {
-      state.fireContacts = d.contacts || [];
-      if (d.fire_text && !$("in-fire-text").value) {
-        $("in-fire-text").value = d.fire_text;
-      }
-      var configured = d.fire_uid || [];
-      state.fireSelected = {};
-      configured.forEach(function (u) { state.fireSelected[u] = true; });
-      renderFireList();
-      toast("已拉取 " + state.fireContacts.length + " 个联系人");
+    api("/api/followings?max=" + max).then(function (d) {
+      state.followList = d.items || [];
+      state.followSelected = {};
+      renderFollowList();
+      toast("已拉取 " + state.followList.length + " 个关注");
     }).catch(function (e) {
       toast("拉取失败：" + e.message, "err");
     }).finally(function () {
       btn.disabled = false;
-      btn.textContent = "拉取联系人";
+      btn.textContent = "拉取关注";
     });
   }
 
+  function addSelectedToTargets() {
+    var items = state.followList.filter(function (c) {
+      return state.followSelected[c.uid];
+    });
+    if (!items.length) { toast("先勾选要添加的关注", "err"); return; }
+    postJSON("/api/dm/targets", { items: items }).then(function (d) {
+      state.targets = d.targets || [];
+      renderTargets();
+      state.followSelected = {};
+      renderFollowList();
+      toast("已添加 " + (d.added || []).length + " 个续火目标", "ok");
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function clearFollowSelection() {
+    state.followSelected = {};
+    renderFollowList();
+  }
+
+  function addUidTarget() {
+    var uid = $("in-fire-uid").value.trim();
+    if (!uid) { toast("先填 uid", "err"); return; }
+    if (!/^\d+$/.test(uid)) { toast("uid 必须是数字", "err"); return; }
+    postJSON("/api/dm/targets", { uid: uid, name: "" }).then(function (d) {
+      state.targets = d.targets || [];
+      renderTargets();
+      $("in-fire-uid").value = "";
+      toast("已添加 uid " + uid, "ok");
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function renderTargets() {
+    var box = $("target-list");
+    $("target-count").textContent = state.targets.length + " 个";
+    if (!state.targets.length) {
+      box.innerHTML = '<div class="empty">还没有续火目标<br>从上方关注列表勾选添加，或手动填 uid</div>';
+      return;
+    }
+    var html = "";
+    state.targets.forEach(function (t) {
+      html +=
+        '<div class="fire-item">' +
+        '<span class="nm">' + (t.name || ("uid " + t.uid)) + "</span>" +
+        '<span class="lt">' + t.uid + "</span>" +
+        '<button class="fire-del" data-uid="' + t.uid + '" title="移除">×</button>' +
+        "</div>";
+    });
+    box.innerHTML = html;
+  }
+
+  function removeTarget(uid) {
+    api("/api/dm/targets/" + uid, { method: "DELETE" }).then(function (d) {
+      state.targets = d.targets || [];
+      renderTargets();
+      toast("已移除", "ok");
+    }).catch(function (e) { toast(e.message, "err"); });
+  }
+
+  function loadTargets() {
+    api("/api/dm/targets").then(function (d) {
+      state.targets = d.targets || [];
+      renderTargets();
+      var texts = d.fire_text || [];
+      if (texts.length && !$("ta-fire-text").value.trim()) {
+        $("ta-fire-text").value = texts.join("\n");
+      }
+    }).catch(function () { /* 忽略 */ });
+  }
+
   function fireDM() {
-    var uids = Object.keys(state.fireSelected);
-    if (!uids.length) { toast("先勾选要续火的好友", "err"); return; }
-    var text = $("in-fire-text").value.trim();
-    if (!text) { toast("续火内容不能为空", "err"); return; }
+    var uids = state.targets.map(function (t) { return t.uid; });
+    if (!uids.length) { toast("先添加续火目标", "err"); return; }
+    var texts = $("ta-fire-text").value.split("\n").map(function (s) { return s.trim(); })
+      .filter(function (s) { return s.length > 0; });
+    if (!texts.length) { toast("续火文案不能为空", "err"); return; }
     $("btn-fire").disabled = true;
-    postJSON("/api/dm/fire", { uids: uids, text: text }).then(function () {
+    postJSON("/api/dm/fire", { uids: uids, texts: texts }).then(function () {
       state.wasRunning = true;
       setBusy(true, "私信续火（" + uids.length + " 人）");
       toast("开始续火…", "ok");
@@ -726,11 +801,13 @@
     var html = "";
     items.forEach(function (it) {
       var ok = it.success;
+      var name = state.targets.filter(function (t) { return t.uid === it.uid; })
+        .map(function (t) { return t.name; })[0] || ("uid " + it.uid);
       html +=
         '<div class="ck-item">' +
         '<span class="ck-flag ' + (ok ? "ok" : "bad") + '">' + (ok ? "✓" : "✕") + "</span>" +
         '<div class="ck-info">' +
-        '<div class="ck-name">uid ' + it.uid + "</div>" +
+        '<div class="ck-name">' + name + "</div>" +
         '<div class="ck-msg ' + (ok ? "" : "bad") + '">' + (it.message || "") + "</div>" +
         "</div></div>";
     });
@@ -828,15 +905,26 @@
   $("btn-checkin").addEventListener("click", startCheckin);
   $("btn-checkin-stop").addEventListener("click", stopJob);
   $("btn-refresh-checkin").addEventListener("click", pollCheckin);
-  $("btn-load-contacts").addEventListener("click", loadContacts);
+  $("btn-load-follows").addEventListener("click", loadFollows);
+  $("btn-add-selected").addEventListener("click", addSelectedToTargets);
+  $("btn-clear-follow").addEventListener("click", clearFollowSelection);
+  $("btn-add-uid").addEventListener("click", addUidTarget);
   $("btn-fire").addEventListener("click", fireDM);
   $("btn-fire-stop").addEventListener("click", stopJob);
-  $("fire-list").addEventListener("change", function (e) {
+  $("in-follow-search").addEventListener("input", renderFollowList);
+  $("follow-list").addEventListener("change", function (e) {
     if (e.target && e.target.type === "checkbox") {
       var uid = e.target.getAttribute("data-uid");
-      if (e.target.checked) state.fireSelected[uid] = true;
-      else delete state.fireSelected[uid];
-      updateFireCount();
+      if (e.target.checked) state.followSelected[uid] = true;
+      else delete state.followSelected[uid];
+      updateFollowCount();
+    }
+  });
+  $("target-list").addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest(".fire-del") : null;
+    if (btn) {
+      e.stopPropagation();
+      removeTarget(btn.getAttribute("data-uid"));
     }
   });
   $("btn-clear-log").addEventListener("click", function () {
@@ -866,7 +954,7 @@
   pollLogs();
   pollCheckin();
   loadLogFiles();
-  loadContacts();
+  loadTargets();
   pollFire();
   setInterval(pollLogs, 1000);
   setInterval(loadStatus, 8000);

@@ -53,6 +53,7 @@ CHECKIN_INNER_API = "http://i.huati.weibo.com/aj/super/checkin"  # 真实签到�
 DM_CONTACTS_API = "https://api.weibo.com/webim/2/direct_messages/contacts.json"  # 私信联系人
 DM_SEND_API = "https://api.weibo.com/webim/2/direct_messages/new.json"            # 发私信
 DM_REFERER = "https://api.weibo.com/chat/"
+FOLLOWINGS_API = "https://weibo.com/ajax/friendships/friends"  # 关注列表
 UPDATE_API = "https://weibo.com/ajax/statuses/update"  # 新版发帖
 LEGACY_PROXY = "https://weibo.com/p/aj/proxy"          # 老版超话 ajax 代理
 LEGACY_API_CODE = "http://i.huati.weibo.com/aj/super/create"
@@ -490,6 +491,28 @@ class WeiboClient:
         if not err:
             err = f"异常返回：{str(data)[:200]}"
         return {"success": False, "id": "", "message": err}
+
+    def list_followings(self, page: int = 1) -> list[dict]:
+        """拉关注列表（每页固定 20 个），返回 [{uid, name}]。
+
+        翻页用 page 递增；接口返回 total_number 表示关注总数。
+        """
+        try:
+            resp = self.session.get(FOLLOWINGS_API,
+                                    params={"uid": self.get_uid(), "page": int(page)},
+                                    timeout=self.timeout, headers=self._headers())
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"拉取关注列表失败：{exc}")
+
+        data = self._json(resp, "关注列表")
+        users = data.get("users") or []
+        result = []
+        for u in users:
+            result.append({
+                "uid": str(u.get("idstr") or u.get("id") or ""),
+                "name": u.get("screen_name") or u.get("name") or "",
+            })
+        return result
 
     # ------------------------------------------------------------------
     # 3. 图片上传（接口方案用）

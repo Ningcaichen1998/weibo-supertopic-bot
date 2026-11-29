@@ -1,5 +1,6 @@
 .env
 state.json
+fire_targets.json
 logs/
 images/*
 !images/.gitkeep

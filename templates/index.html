@@ -125,19 +125,45 @@
         <div class="card-head">
           <h2>私信续火</h2>
           <span class="hint" id="fire-hint">—</span>
-          <div class="spacer"></div>
-          <button class="btn sm" id="btn-load-contacts">拉取联系人</button>
         </div>
         <div class="card-body">
           <div class="field">
-            <label>选择要续火的好友 <span class="note" id="fire-count">未选择</span></label>
-            <div class="fire-list" id="fire-list">
-              <div class="empty">点「拉取联系人」加载私信好友列表<br>勾选后一键给所有选中好友发私信续火</div>
+            <label>拉取关注 <span class="note" id="follow-count">未拉取</span></label>
+            <div class="row-fetch">
+              <input type="number" id="in-follow-max" value="200" min="20" max="1000" placeholder="最多">
+              <button class="btn sm" id="btn-load-follows">拉取关注</button>
             </div>
           </div>
           <div class="field">
-            <label>续火内容</label>
-            <input type="text" id="in-fire-text" value="🔥" placeholder="续火私信内容">
+            <label>搜索关注 <span class="note">按昵称或 uid 过滤</span></label>
+            <input type="text" id="in-follow-search" placeholder="输入昵称/uid 搜索…">
+          </div>
+          <div class="field">
+            <label>关注列表 <span class="note" id="follow-sel">勾选后点下方添加</span></label>
+            <div class="fire-list" id="follow-list">
+              <div class="empty">点「拉取关注」加载关注列表</div>
+            </div>
+            <div class="row2" style="margin-top:6px">
+              <button class="btn sm primary" id="btn-add-selected">添加选中到续火</button>
+              <button class="btn sm" id="btn-clear-follow">清空勾选</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>手动添加目标 <span class="note">填 uid</span></label>
+            <div class="row2">
+              <input type="text" id="in-fire-uid" placeholder="好友 uid">
+              <button class="btn sm" id="btn-add-uid">添加</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>续火目标 <span class="note" id="target-count">0 个</span></label>
+            <div class="fire-list" id="target-list">
+              <div class="empty">还没有续火目标</div>
+            </div>
+          </div>
+          <div class="field">
+            <label>续火文案 <span class="note">多行，发送时随机选 1</span></label>
+            <textarea class="sm" id="ta-fire-text" placeholder="🔥">🔥</textarea>
           </div>
           <div class="btn-row">
             <button class="btn primary" id="btn-fire">一键续火</button>
