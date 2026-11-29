@@ -91,7 +91,7 @@ _job_lock = threading.Lock()
 
 # 超话签到进度（结构化，给前端渲染结果列表）
 _checkin = {"running": False, "finished": False, "total": 0, "done": 0,
-            "success": 0, "error": "", "items": []}
+            "success": 0, "already": 0, "error": "", "items": []}
 _checkin_lock = threading.Lock()
 
 
@@ -706,7 +706,7 @@ def _run_checkin() -> int:
     log = logging.getLogger("weibo.ui")
     with _checkin_lock:
         _checkin.update(running=True, finished=False, total=0, done=0,
-                        success=0, error="", items=[])
+                        success=0, already=0, error="", items=[])
 
     try:
         client = _client()
@@ -738,6 +738,7 @@ def _run_checkin() -> int:
             try:
                 res = client.checkin_topic(t["id"])
                 item = {"name": t["name"], "id": t["id"], "success": res["success"],
+                        "already": bool(res.get("already")),
                         "message": res["message"], "code": res["code"]}
             except CookieExpired as exc:
                 with _checkin_lock:
@@ -746,7 +747,7 @@ def _run_checkin() -> int:
                 return 2
             except WeiboAPIError as exc:
                 item = {"name": t["name"], "id": t["id"], "success": False,
-                        "message": f"接口错误：{exc}", "code": -1}
+                        "already": False, "message": f"接口错误：{exc}", "code": -1}
                 log.warning("签到失败 %s：%s", t["name"], exc)
 
             with _checkin_lock:
@@ -754,9 +755,13 @@ def _run_checkin() -> int:
                 _checkin["done"] = idx
                 if item["success"]:
                     _checkin["success"] += 1
+                elif item.get("already"):
+                    _checkin["already"] += 1
 
             if item["success"]:
                 log.info("✅ [%d/%d] %s：%s", idx, len(topics), t["name"], item["message"])
+            elif item.get("already"):
+                log.info("·  [%d/%d] %s：%s", idx, len(topics), t["name"], item["message"])
             else:
                 log.info("⚠ [%d/%d] %s：%s", idx, len(topics), t["name"], item["message"])
 
@@ -764,7 +769,8 @@ def _run_checkin() -> int:
                 time.sleep(1.3)          # 每次签到间留间隔，降低风控概率
 
         done, total = _checkin["done"], _checkin["total"]
-        log.info("签到结束：成功 %d / 处理 %d", _checkin["success"], done or total)
+        log.info("签到结束：新签 %d · 已签 %d / 处理 %d",
+                 _checkin["success"], _checkin["already"], done or total)
         return 0
     finally:
         with _checkin_lock:

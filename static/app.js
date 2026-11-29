@@ -455,6 +455,7 @@
     var total = d.total || 0;
     var done = d.done || 0;
     var success = d.success || 0;
+    var already = d.already || 0;
 
     $("btn-checkin-stop").disabled = !d.running;
     $("btn-checkin").disabled = d.running || $("btn-post").disabled;
@@ -462,7 +463,7 @@
     if (d.running) {
       $("checkin-hint").textContent = "签到中 " + done + "/" + total;
     } else if (d.finished) {
-      $("checkin-hint").textContent = "已签到 " + success + "/" + (done || total);
+      $("checkin-hint").textContent = "新签 " + success + " · 已签 " + already + " / " + (done || total);
     } else {
       $("checkin-hint").textContent = total ? ("共 " + total + " 个") : "—";
     }
@@ -479,13 +480,16 @@
 
     var html = "";
     items.forEach(function (it) {
-      var ok = it.success;
+      var flag, flagCls, msgCls;
+      if (it.success) { flag = "✓"; flagCls = "ok"; msgCls = ""; }
+      else if (it.already) { flag = "✓"; flagCls = "dup"; msgCls = ""; }
+      else { flag = "✕"; flagCls = "bad"; msgCls = "bad"; }
       html +=
         '<div class="ck-item">' +
-        '<span class="ck-flag ' + (ok ? "ok" : "bad") + '">' + (ok ? "✓" : "✕") + "</span>" +
+        '<span class="ck-flag ' + flagCls + '">' + flag + "</span>" +
         '<div class="ck-info">' +
         '<div class="ck-name">' + it.name + "</div>" +
-        '<div class="ck-msg ' + (ok ? "" : "bad") + '">' + (it.message || "") + "</div>" +
+        '<div class="ck-msg ' + msgCls + '">' + (it.message || "") + "</div>" +
         "</div></div>";
     });
     if (d.error) {

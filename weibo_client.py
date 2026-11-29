@@ -388,10 +388,11 @@ class WeiboClient:
                 "items": items}
 
     def checkin_topic(self, topic_id: str) -> dict:
-        """给单个超话签到，返回 {"code","msg","message","success"}。
+        """给单个超话签到，返回 {"code","msg","message","success","already"}。
 
         成功 code=100000，提示在 data.alert_title + data.alert_subtitle；
         失败看 msg。参考 48tools 的 requestTopicCheckin。
+        already=True 表示「今天已签过」（幂等，非失败）。
         """
         params = {"api": CHECKIN_INNER_API, "id": topic_id}
         try:
@@ -410,17 +411,22 @@ class WeiboClient:
 
         inner = data.get("data") if isinstance(data.get("data"), dict) else {}
         msg = str(data.get("msg") or "")
-        message = ""
-        if code_num == 100000:
+
+        success = code_num == 100000
+        already = code_num == 382004
+
+        if success:
             message = " ".join(str(x) for x in (
                 inner.get("alert_title"), inner.get("alert_subtitle")) if x).strip()
             if not message:
                 message = inner.get("tipMessage") or "签到成功"
+        elif already:
+            message = "今天已签到"
         else:
             message = msg or inner.get("alert_subtitle") or inner.get("tipMessage") or "签到失败"
 
         return {"code": code_num, "msg": msg, "message": message,
-                "success": code_num == 100000}
+                "success": success, "already": already}
 
     # ------------------------------------------------------------------
     # 3. 图片上传（接口方案用）

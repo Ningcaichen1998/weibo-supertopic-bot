@@ -401,6 +401,7 @@ textarea { resize: vertical; line-height: 1.65; min-height: 150px; }
   margin-top: 1px;
 }
 .ck-flag.ok { background: var(--ok); }
+.ck-flag.dup { background: #9aa6b5; }
 .ck-flag.bad { background: #c5cad4; }
 
 .ck-info { min-width: 0; }
