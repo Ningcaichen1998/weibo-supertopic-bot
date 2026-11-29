@@ -972,33 +972,74 @@ def api_checkin_result():
 # ---------------------------------------------------------------------------
 # 私信续火
 # ---------------------------------------------------------------------------
-def _run_dm_fire(uids: list[str], texts: list[str]) -> int:
-    """给一组好友逐个发续火私信（文案随机选 1），实时更新 _dm_fire 进度。"""
+def _fire_log_path() -> Path:
+    return config.LOG_DIR / f"fire_{datetime.now():%Y%m%d}.log"
+
+
+def _fire_history_path() -> Path:
+    return config.LOG_DIR / "fire_history.json"
+
+
+def _record_fire(uid: str, name: str, text: str, success: bool, detail: str) -> None:
+    """完整记录一次续火：追加到专门日志文件 + 结构化历史 JSON（保留 500 条）。"""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # 1) 专门续火日志文件：logs/fire_YYYYMMDD.log
+    try:
+        line = (f"{ts} | {'OK  ' if success else 'FAIL'} | "
+                f"uid={uid} | {name or '?'} | text={text!r} | {detail}\n")
+        with open(_fire_log_path(), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+    # 2) 结构化历史：logs/fire_history.json
+    item = {"ts": ts, "uid": uid, "name": name, "text": text,
+            "success": success, "detail": detail}
+    try:
+        hist: list = []
+        hp = _fire_history_path()
+        if hp.exists():
+            hist = json.loads(hp.read_text(encoding="utf-8")).get("items") or []
+        hist.append(item)
+        hist = hist[-500:]
+        hp.write_text(json.dumps({"items": hist}, ensure_ascii=False, indent=2),
+                      encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+
+
+def _run_dm_fire(targets: list[dict], texts: list[str]) -> int:
+    """给一组好友逐个发续火私信（文案随机选 1），完整记录每次结果。"""
     log = logging.getLogger("weibo.ui")
     with _dm_fire_lock:
-        _dm_fire.update(running=True, finished=False, total=len(uids), done=0,
+        _dm_fire.update(running=True, finished=False, total=len(targets), done=0,
                         success=0, error="", items=[])
 
     try:
         client = _client()
-        for idx, uid in enumerate(uids, 1):
+        for idx, t in enumerate(targets, 1):
+            uid = str(t.get("uid") or "")
+            name = str(t.get("name") or "")
             if config.STOP_REQUESTED:
-                log.warning("收到停止指令，续火中断（已完成 %d/%d）", idx - 1, len(uids))
+                log.warning("收到停止指令，续火中断（已完成 %d/%d）", idx - 1, len(targets))
                 break
             text = random.choice(texts)      # 每个好友随机选一条文案
             try:
                 res = client.send_direct_message(uid, text)
-                item = {"uid": uid, "text": text, "success": res["success"],
-                        "message": res["message"]}
+                item = {"uid": uid, "name": name, "text": text,
+                        "success": res["success"], "message": res["message"]}
             except CookieExpired as exc:
                 with _dm_fire_lock:
                     _dm_fire["error"] = f"Cookie 失效：{exc}"
                 log.error("续火中断：Cookie 失效（%s）", exc)
                 return 2
             except WeiboAPIError as exc:
-                item = {"uid": uid, "text": text, "success": False,
+                item = {"uid": uid, "name": name, "text": text, "success": False,
                         "message": f"接口错误：{exc}"}
-                log.warning("续火失败 uid %s：%s", uid, exc)
+                log.warning("续火失败 %s：%s", uid, exc)
+
+            # 完整日志：专门文件 + 结构化历史
+            _record_fire(uid, name, text, item["success"], item["message"])
 
             with _dm_fire_lock:
                 _dm_fire["items"].append(item)
@@ -1007,15 +1048,17 @@ def _run_dm_fire(uids: list[str], texts: list[str]) -> int:
                     _dm_fire["success"] += 1
 
             if item["success"]:
-                log.info("✅ [%d/%d] uid %s：%s", idx, len(uids), uid, item["message"])
+                log.info("✅ [%d/%d] %s(uid=%s) 文案=%r",
+                         idx, len(targets), name or uid, uid, text)
             else:
-                log.info("⚠ [%d/%d] uid %s：%s", idx, len(uids), uid, item["message"])
+                log.info("⚠ [%d/%d] %s(uid=%s)：%s",
+                         idx, len(targets), name or uid, uid, item["message"])
 
-            if idx < len(uids):
+            if idx < len(targets):
                 time.sleep(1.0)
 
         log.info("续火结束：成功 %d / 处理 %d", _dm_fire["success"],
-                 _dm_fire["done"] or len(uids))
+                 _dm_fire["done"] or len(targets))
         return 0
     finally:
         with _dm_fire_lock:
@@ -1137,8 +1180,12 @@ def api_dm_fire():
     if not config.COOKIE:
         return jsonify({"ok": False, "error": "未登录，先填写 Cookie"}), 400
 
+    # 从续火目标里补昵称
+    name_map = {t["uid"]: t.get("name") or "" for t in config.load_fire_targets()}
+    targets = [{"uid": u, "name": name_map.get(u, "")} for u in uids]
+
     ok, err = _start_job("fire", f"私信续火（{len(uids)} 人）",
-                         lambda: _run_dm_fire(uids, texts))
+                         lambda: _run_dm_fire(targets, texts))
     if not ok:
         return jsonify({"ok": False, "error": err}), 409
     return jsonify({"ok": True, "count": len(uids)})
@@ -1148,6 +1195,16 @@ def api_dm_fire():
 def api_dm_fire_result():
     with _dm_fire_lock:
         return jsonify(dict(_dm_fire))
+
+
+@app.get("/api/dm/fire/history")
+def api_dm_fire_history():
+    """续火历史记录（持久化在 logs/fire_history.json，最近 500 条）。"""
+    try:
+        hist = json.loads(_fire_history_path().read_text(encoding="utf-8")).get("items") or []
+    except (OSError, ValueError):
+        hist = []
+    return jsonify({"ok": True, "items": hist, "total": len(hist)})
 
 
 # ---------------------------------------------------------------------------
