@@ -132,9 +132,17 @@ _full_log_lock = threading.Lock()
 
 
 def _full_log_write(message: str, level: str = "INFO") -> None:
-    """写完全日志文件 logs/full_YYYYMMDD.log（带毫秒时间戳）。"""
+    """完全日志：同时输出到前端实时日志(weibo.full) + 完全日志文件。
+
+    这样开启完全日志后，前端「运行日志」面板能实时看到每个 HTTP 请求、
+    用户操作等详细内容，而不是只看一行摘要。
+    """
     if not _full_log["enabled"]:
         return
+    # 1) 通过 logging 输出，前端实时日志 + weibo.log 都可见
+    lvl = getattr(logging, str(level).upper(), logging.INFO)
+    logging.getLogger("weibo.full").log(lvl, message)
+    # 2) 写完全日志文件 logs/full_YYYYMMDD.log（带毫秒时间戳）
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     try:
         with open(config.LOG_DIR / f"full_{datetime.now():%Y%m%d}.log",
@@ -1203,6 +1211,9 @@ def api_followings():
             if not items:
                 break
             result.extend(items)
+            logging.getLogger("weibo.ui").debug(
+                "  [关注翻页] 第 %d 页：%d 个（累计 %d / 总 %d）",
+                page, len(items), len(result), total_number)
             page += 1
         result = result[:max_count]
     except CookieExpired as exc:
