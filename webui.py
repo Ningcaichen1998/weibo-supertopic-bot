@@ -12,6 +12,7 @@ import argparse
 import collections
 import json
 import logging
+import os
 import re
 import shutil
 import threading
@@ -626,6 +627,23 @@ def api_stop():
     config.STOP_REQUESTED = True
     logging.getLogger("weibo.ui").warning("已请求停止，等待当前步骤收尾…")
     return jsonify({"ok": True})
+
+
+@app.post("/api/shutdown")
+def api_shutdown():
+    """调试功能：让 Web 控制台进程自杀退出。
+
+    用 os._exit 强制立即终止整个进程（不清理线程/句柄），
+    延迟 0.6s 是为了先把响应发回前端再退出。
+    """
+    logging.getLogger("weibo.ui").warning("收到退出指令，Web 控制台进程即将退出")
+
+    def _exit() -> None:
+        time.sleep(0.6)
+        os._exit(0)
+
+    threading.Thread(target=_exit, daemon=True).start()
+    return jsonify({"ok": True, "message": "进程即将退出"})
 
 
 @app.post("/api/cache/clear")

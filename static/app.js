@@ -583,6 +583,17 @@
     }).catch(function (e) { toast(e.message, "err"); });
   }
 
+  function shutdownApp() {
+    if (!confirm("确定要退出控制台进程吗？\n服务会立即停止，需要重新双击「启动-微博超话控制台.bat」才能再打开。")) {
+      return;
+    }
+    postJSON("/api/shutdown", {}).then(function () {
+      toast("进程退出中…", "ok");
+    }).catch(function (e) {
+      toast("退出失败：" + e.message, "err");
+    });
+  }
+
   function fetchImages() {
     var body = {
       pages: parseInt($("in-pages").value, 10) || 3,
@@ -610,6 +621,7 @@
     }
   });
   $("btn-stop").addEventListener("click", stopJob);
+  $("btn-shutdown").addEventListener("click", shutdownApp);
   $("btn-fetch").addEventListener("click", fetchImages);
   $("btn-refresh-images").addEventListener("click", function () {
     loadImages();
