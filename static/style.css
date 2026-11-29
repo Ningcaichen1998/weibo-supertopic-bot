@@ -85,6 +85,24 @@ button { font-family: inherit; cursor: pointer; }
 .pill.err  { color: var(--err);  background: var(--err-soft);  border-color: #f6d4d4; }
 .pill.mute { color: var(--muted); background: #f2f4f7; border-color: var(--line); }
 
+.gh-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--muted);
+  background: #f2f4f7;
+  border: 1px solid var(--line);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: all .15s;
+}
+.gh-link:hover { color: var(--text); border-color: #d5d9e2; background: #fafbfc; }
+.gh-link svg { display: block; }
+
 .spacer { flex: 1; }
 
 /* ---------- 布局 ---------- */
