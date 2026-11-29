@@ -192,7 +192,7 @@ OFFICIAL_UID: str = _str("OFFICIAL_UID")
 # 要续火的好友 uid，逗号分隔（兼容旧格式；新目标存 fire_targets.json）
 FIRE_UID: str = _str("FIRE_UID")
 # 续火私信文案：多行，一行一条，发送时随机选 1
-FIRE_TEXT: str = _str("FIRE_TEXT", "🔥")
+FIRE_TEXT: str = _str("FIRE_TEXT", "🔥\\n🔥🔥\\n🔥🔥🔥\\n续火")
 
 FIRE_TARGETS_FILE: Path = BASE_DIR / "fire_targets.json"
 
