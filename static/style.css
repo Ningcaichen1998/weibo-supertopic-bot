@@ -469,6 +469,20 @@ textarea { resize: vertical; line-height: 1.65; min-height: 150px; }
 }
 .console-head button:hover { color: #e5e9f0; border-color: #49515f; }
 
+.console-head select.log-file {
+  background: transparent;
+  border: 1px solid #333a47;
+  color: #9aa4b8;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  max-width: 180px;
+  outline: none;
+  cursor: pointer;
+}
+.console-head select.log-file:hover { color: #e5e9f0; border-color: #49515f; }
+.console-head select.log-file option { background: #171a21; color: #c8d0dd; }
+
 .log-body {
   height: 300px;
   overflow-y: auto;

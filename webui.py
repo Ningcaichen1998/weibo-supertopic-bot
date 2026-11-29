@@ -278,6 +278,51 @@ def api_logs():
                     "job": dict(_job)})
 
 
+@app.get("/api/logs/files")
+def api_logs_files():
+    """列出日志文件（.log），按修改时间倒序。"""
+    log_dir = Path(config.LOG_DIR)
+    files = []
+    if log_dir.is_dir():
+        for f in sorted(log_dir.glob("*.log"), key=lambda p: p.stat().st_mtime,
+                        reverse=True):
+            files.append({
+                "name": f.name,
+                "size": f.stat().st_size,
+                "kb": round(f.stat().st_size / 1024),
+                "mtime": datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            })
+    return jsonify({"files": files, "dir": str(log_dir)})
+
+
+@app.get("/api/logs/file")
+def api_logs_file():
+    """读取指定日志文件的尾部内容（默认 500 行，用于历史日志查看）。"""
+    name = str(request.args.get("name") or "")
+    if not name or not name.endswith(".log") or \
+            "/" in name or "\\" in name or ".." in name:
+        return jsonify({"ok": False, "error": "非法文件名"}), 400
+    try:
+        limit = max(50, min(2000, int(request.args.get("lines") or 500)))
+    except (TypeError, ValueError):
+        limit = 500
+
+    path = Path(config.LOG_DIR) / name
+    if not path.is_file():
+        return jsonify({"ok": False, "error": "文件不存在"}), 404
+
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        return jsonify({"ok": False, "error": f"读取失败：{exc}"}), 500
+
+    lines = text.splitlines()
+    total = len(lines)
+    tail = lines[-limit:] if total > limit else lines
+    return jsonify({"ok": True, "name": name, "lines": tail, "total": total,
+                    "showing": len(tail)})
+
+
 # ---------------------------------------------------------------------------
 # 文案
 # ---------------------------------------------------------------------------

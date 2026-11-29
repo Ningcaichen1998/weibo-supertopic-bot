@@ -8,6 +8,7 @@
     status: null,
     autoscroll: true,
     wasRunning: false,
+    viewingFile: "",
     levelOf: {}
   };
 
@@ -298,7 +299,9 @@
 
   function pollLogs() {
     api("/api/logs?since=" + state.since).then(function (d) {
-      pushLogs(d.lines);
+      if (!state.viewingFile) {
+        pushLogs(d.lines);
+      }
       var running = d.job && d.job.running;
       if (running && !state.wasRunning) {
         setBusy(true, d.job.title);
@@ -316,6 +319,75 @@
       }
       if (running) state.wasRunning = true;
     }).catch(function () { /* 忽略瞬时失败 */ });
+  }
+
+  /* ---------------- 历史日志（持久化存储查看） ---------------- */
+  function renderLogFileLines(lines, title) {
+    var body = $("log-body");
+    body.innerHTML = "";
+    var frag = document.createDocumentFragment();
+    (lines || []).forEach(function (raw) {
+      var div = document.createElement("div");
+      // 文件行格式：2026-11-29 17:57:53 | INFO    | weibo.poster | msg
+      var m = raw.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \| (\w+)\s*\| (\S+)\s*\| (.*)$/);
+      if (m) {
+        var time = m[1].slice(11);
+        var level = m[2];
+        var msg = m[4];
+        div.className = "ln " + classify(level, msg);
+        var t = document.createElement("span");
+        t.className = "t";
+        t.textContent = time;
+        var mm = document.createElement("span");
+        mm.className = "m";
+        mm.textContent = msg;
+        div.appendChild(t);
+        div.appendChild(mm);
+      } else {
+        div.className = "ln info";
+        var mm2 = document.createElement("span");
+        mm2.className = "m";
+        mm2.textContent = raw;
+        div.appendChild(mm2);
+      }
+      frag.appendChild(div);
+    });
+    body.appendChild(frag);
+    body.scrollTop = body.scrollHeight;
+    $("log-title").textContent = title || "历史日志";
+  }
+
+  function loadLogFiles() {
+    api("/api/logs/files").then(function (d) {
+      var sel = $("sel-log-file");
+      var cur = state.viewingFile;
+      sel.innerHTML = '<option value="">实时日志</option>';
+      (d.files || []).forEach(function (f) {
+        var o = document.createElement("option");
+        o.value = f.name;
+        o.textContent = f.name + "（" + f.kb + "KB）";
+        sel.appendChild(o);
+      });
+      if (cur && Array.prototype.some.call(sel.options, function (o) { return o.value === cur; })) {
+        sel.value = cur;
+      }
+    }).catch(function () { /* 忽略 */ });
+  }
+
+  function viewLogFile(name) {
+    if (!name) {
+      state.viewingFile = "";
+      $("log-title").textContent = "运行日志";
+      $("log-body").innerHTML = "";
+      state.since = 0;
+      return;
+    }
+    state.viewingFile = name;
+    api("/api/logs/file?name=" + encodeURIComponent(name)).then(function (d) {
+      renderLogFileLines(d.lines, name + "（共 " + d.total + " 行，显示尾部 " + d.showing + " 行）");
+    }).catch(function (e) {
+      toast("读取历史日志失败：" + e.message, "err");
+    });
   }
 
   /* ---------------- User-Agent ---------------- */
@@ -649,6 +721,14 @@
     state.autoscroll = !state.autoscroll;
     this.textContent = "自动滚动：" + (state.autoscroll ? "开" : "关");
   });
+  $("sel-log-file").addEventListener("change", function () {
+    viewLogFile(this.value);
+    if (this.value) {
+      toast("已切换到历史日志：" + this.value);
+    } else {
+      $("log-title").textContent = "运行日志";
+    }
+  });
 
   document.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") startPost();
@@ -660,7 +740,9 @@
   loadTexts();
   pollLogs();
   pollCheckin();
+  loadLogFiles();
   setInterval(pollLogs, 1000);
   setInterval(loadStatus, 8000);
   setInterval(pollCheckin, 1500);
+  setInterval(loadLogFiles, 30000);
 })();
