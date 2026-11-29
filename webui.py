@@ -1034,7 +1034,12 @@ def api_dm_contacts():
     except WeiboAPIError as exc:
         return jsonify({"ok": False, "error": f"拉取失败：{exc}"}), 400
 
-    return jsonify({"ok": True, "contacts": contacts,
+    # 排除已经是续火目标的联系人，避免重复添加
+    target_uids = {t["uid"] for t in config.load_fire_targets()}
+    excluded = sum(1 for c in contacts if c["uid"] in target_uids)
+    contacts = [c for c in contacts if c["uid"] not in target_uids]
+
+    return jsonify({"ok": True, "contacts": contacts, "excluded": excluded,
                     "targets": config.load_fire_targets(),
                     "fire_text": config.fire_text_list()})
 
@@ -1068,7 +1073,13 @@ def api_followings():
     except WeiboAPIError as exc:
         return jsonify({"ok": False, "error": f"拉取失败：{exc}"}), 400
 
+    # 排除已经是续火目标的关注，避免重复添加
+    target_uids = {t["uid"] for t in config.load_fire_targets()}
+    excluded = sum(1 for x in result if x["uid"] in target_uids)
+    result = [x for x in result if x["uid"] not in target_uids]
+
     return jsonify({"ok": True, "items": result, "total": len(result),
+                    "excluded": excluded,
                     "targets": config.load_fire_targets()})
 
 

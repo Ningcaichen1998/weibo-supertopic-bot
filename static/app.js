@@ -693,7 +693,9 @@
       state.followList = items;
       state.followSelected = {};
       renderFollowList();
-      toast("已拉取 " + items.length + " 个" + label);
+      var excluded = d.excluded || 0;
+      toast("已拉取 " + items.length + " 个" + label +
+            (excluded ? "（已排除 " + excluded + " 个续火目标）" : ""));
     }).catch(function (e) {
       toast("拉取失败：" + e.message, "err");
     }).finally(function () {
