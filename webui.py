@@ -95,6 +95,11 @@ _checkin = {"running": False, "finished": False, "total": 0, "done": 0,
             "success": 0, "already": 0, "error": "", "items": []}
 _checkin_lock = threading.Lock()
 
+# 私信续火进度（结构化）
+_dm_fire = {"running": False, "finished": False, "total": 0, "done": 0,
+            "success": 0, "error": "", "items": []}
+_dm_fire_lock = threading.Lock()
+
 
 def _start_job(kind: str, title: str, target) -> tuple[bool, str]:
     with _job_lock:
@@ -588,6 +593,8 @@ def api_settings_get():
         "ua_presets": [{"key": k, "label": v["label"], "ua": v["ua"],
                         "mobile": bool(v.get("mobile"))}
                        for k, v in config.UA_PRESETS.items()],
+        "fire_uid": config.fire_uid_list(),
+        "fire_text": config.FIRE_TEXT,
     })
 
 
@@ -595,7 +602,8 @@ def api_settings_get():
 def api_settings_set():
     payload = request.get_json(silent=True) or {}
     allowed = {"daily_limit", "ua_preset", "ua_custom",
-               "official_screen_name", "official_uid"}
+               "official_screen_name", "official_uid",
+               "fire_uid", "fire_text"}
     if not allowed & set(payload):
         return jsonify({"ok": False, "error": "没有要修改的项"}), 400
 
@@ -651,6 +659,22 @@ def api_settings_set():
             messages.append(f"图库来源已改为「{label}」，旧图库已清空，请重新抓取")
         else:
             messages.append("图库来源没有变化")
+
+    # --- 私信续火（好友 uid 列表 / 内容） ---
+    if "fire_uid" in payload or "fire_text" in payload:
+        if "fire_uid" in payload:
+            raw = str(payload["fire_uid"] or "").strip()
+            uids = [u for u in re.split(r"[,\s]+", raw) if u]
+            config.FIRE_UID = ",".join(uids)
+            config.write_env_value("FIRE_UID", config.FIRE_UID)
+            messages.append(f"续火好友已更新（{len(uids)} 个）")
+        if "fire_text" in payload:
+            ft = str(payload["fire_text"] or "").strip()
+            if not ft:
+                return jsonify({"ok": False, "error": "续火内容不能为空"}), 400
+            config.FIRE_TEXT = ft
+            config.write_env_value("FIRE_TEXT", ft)
+            messages.append(f"续火内容已更新：{ft[:20]}")
 
     logging.getLogger("weibo.ui").info("设置已更新：%s", "；".join(messages))
     return jsonify({
@@ -941,6 +965,103 @@ def api_checkin():
 def api_checkin_result():
     with _checkin_lock:
         return jsonify(dict(_checkin))
+
+
+# ---------------------------------------------------------------------------
+# 私信续火
+# ---------------------------------------------------------------------------
+def _run_dm_fire(uids: list[str], text: str) -> int:
+    """给一组好友逐个发续火私信，实时更新 _dm_fire 进度。"""
+    log = logging.getLogger("weibo.ui")
+    with _dm_fire_lock:
+        _dm_fire.update(running=True, finished=False, total=len(uids), done=0,
+                        success=0, error="", items=[])
+
+    try:
+        client = _client()
+        for idx, uid in enumerate(uids, 1):
+            if config.STOP_REQUESTED:
+                log.warning("收到停止指令，续火中断（已完成 %d/%d）", idx - 1, len(uids))
+                break
+            try:
+                res = client.send_direct_message(uid, text)
+                item = {"uid": uid, "success": res["success"],
+                        "message": res["message"]}
+            except CookieExpired as exc:
+                with _dm_fire_lock:
+                    _dm_fire["error"] = f"Cookie 失效：{exc}"
+                log.error("续火中断：Cookie 失效（%s）", exc)
+                return 2
+            except WeiboAPIError as exc:
+                item = {"uid": uid, "success": False,
+                        "message": f"接口错误：{exc}"}
+                log.warning("续火失败 uid %s：%s", uid, exc)
+
+            with _dm_fire_lock:
+                _dm_fire["items"].append(item)
+                _dm_fire["done"] = idx
+                if item["success"]:
+                    _dm_fire["success"] += 1
+
+            if item["success"]:
+                log.info("✅ [%d/%d] uid %s：%s", idx, len(uids), uid, item["message"])
+            else:
+                log.info("⚠ [%d/%d] uid %s：%s", idx, len(uids), uid, item["message"])
+
+            if idx < len(uids):
+                time.sleep(1.0)
+
+        log.info("续火结束：成功 %d / 处理 %d", _dm_fire["success"],
+                 _dm_fire["done"] or len(uids))
+        return 0
+    finally:
+        with _dm_fire_lock:
+            _dm_fire["running"] = False
+            _dm_fire["finished"] = True
+
+
+@app.get("/api/dm/contacts")
+def api_dm_contacts():
+    if not config.COOKIE:
+        return jsonify({"ok": False, "error": "未登录，先填写 Cookie"}), 400
+    try:
+        contacts = _client().list_contacts()
+    except CookieExpired as exc:
+        return jsonify({"ok": False, "error": f"Cookie 失效：{exc}"}), 401
+    except WeiboAPIError as exc:
+        return jsonify({"ok": False, "error": f"拉取失败：{exc}"}), 400
+
+    return jsonify({"ok": True, "contacts": contacts,
+                    "fire_uid": config.fire_uid_list(),
+                    "fire_text": config.FIRE_TEXT})
+
+
+@app.post("/api/dm/fire")
+def api_dm_fire():
+    payload = request.get_json(silent=True) or {}
+    uids = [str(u).strip() for u in (payload.get("uids") or []) if str(u).strip()]
+    text = str(payload.get("text") if payload.get("text") is not None
+               else config.FIRE_TEXT).strip()
+    if not uids:
+        uids = config.fire_uid_list()
+    if not uids:
+        return jsonify({"ok": False,
+                        "error": "没有要续火的好友，请先选择或配置 FIRE_UID"}), 400
+    if not text:
+        return jsonify({"ok": False, "error": "续火内容不能为空"}), 400
+    if not config.COOKIE:
+        return jsonify({"ok": False, "error": "未登录，先填写 Cookie"}), 400
+
+    ok, err = _start_job("fire", f"私信续火（{len(uids)} 人）", lambda: _run_dm_fire(uids, text))
+    if not ok:
+        return jsonify({"ok": False, "error": err}), 409
+    return jsonify({"ok": True, "count": len(uids)})
+
+
+@app.get("/api/dm/fire/result")
+def api_dm_fire_result():
+    with _dm_fire_lock:
+        return jsonify(dict(_dm_fire))
 
 
 # ---------------------------------------------------------------------------

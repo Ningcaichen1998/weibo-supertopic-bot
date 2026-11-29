@@ -9,6 +9,8 @@
     autoscroll: true,
     wasRunning: false,
     viewingFile: "",
+    fireContacts: [],
+    fireSelected: {},
     levelOf: {}
   };
 
@@ -53,6 +55,7 @@
     $("btn-fetch").disabled = busy;
     $("btn-save-ua").disabled = busy;
     $("btn-checkin").disabled = busy;
+    $("btn-fire").disabled = busy;
     $("btn-stop").disabled = !busy;
     var pill = $("pill-job");
     if (busy) {
@@ -628,6 +631,117 @@
     });
   }
 
+  /* ---------------- 私信续火 ---------------- */
+  function updateFireCount() {
+    var n = Object.keys(state.fireSelected).length;
+    $("fire-count").textContent = n ? ("已选 " + n + " 个") : "未选择";
+  }
+
+  function renderFireList() {
+    var box = $("fire-list");
+    if (!state.fireContacts.length) {
+      box.innerHTML = '<div class="empty">没有拉到联系人<br>确认已登录且有过私信往来</div>';
+      updateFireCount();
+      return;
+    }
+    var html = "";
+    state.fireContacts.forEach(function (c) {
+      var checked = state.fireSelected[c.uid] ? "checked" : "";
+      var last = (c.last_at || "").replace(/ \+0800 \d{4}$/, "").slice(0, 16);
+      html +=
+        '<label class="fire-item">' +
+        '<input type="checkbox" data-uid="' + c.uid + '" ' + checked + '>' +
+        '<span class="nm">' + c.name + "</span>" +
+        '<span class="lt">' + (last || "") + "</span>" +
+        "</label>";
+    });
+    box.innerHTML = html;
+    updateFireCount();
+  }
+
+  function loadContacts() {
+    var btn = $("btn-load-contacts");
+    btn.disabled = true;
+    btn.textContent = "拉取中…";
+    api("/api/dm/contacts").then(function (d) {
+      state.fireContacts = d.contacts || [];
+      if (d.fire_text && !$("in-fire-text").value) {
+        $("in-fire-text").value = d.fire_text;
+      }
+      var configured = d.fire_uid || [];
+      state.fireSelected = {};
+      configured.forEach(function (u) { state.fireSelected[u] = true; });
+      renderFireList();
+      toast("已拉取 " + state.fireContacts.length + " 个联系人");
+    }).catch(function (e) {
+      toast("拉取失败：" + e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = "拉取联系人";
+    });
+  }
+
+  function fireDM() {
+    var uids = Object.keys(state.fireSelected);
+    if (!uids.length) { toast("先勾选要续火的好友", "err"); return; }
+    var text = $("in-fire-text").value.trim();
+    if (!text) { toast("续火内容不能为空", "err"); return; }
+    $("btn-fire").disabled = true;
+    postJSON("/api/dm/fire", { uids: uids, text: text }).then(function () {
+      state.wasRunning = true;
+      setBusy(true, "私信续火（" + uids.length + " 人）");
+      toast("开始续火…", "ok");
+    }).catch(function (e) {
+      $("btn-fire").disabled = false;
+      toast(e.message, "err");
+    });
+  }
+
+  function renderFireResult(d) {
+    var box = $("fire-result");
+    var total = d.total || 0;
+    var done = d.done || 0;
+    var success = d.success || 0;
+
+    $("btn-fire-stop").disabled = !d.running;
+    $("btn-fire").disabled = d.running || $("btn-post").disabled;
+
+    if (d.running) {
+      $("fire-hint").textContent = "续火中 " + done + "/" + total;
+    } else if (d.finished) {
+      $("fire-hint").textContent = "成功 " + success + "/" + (done || total);
+    } else {
+      $("fire-hint").textContent = "—";
+    }
+
+    var items = d.items || [];
+    if (!items.length && !d.running && !d.error) {
+      box.innerHTML = '<div class="empty">还没有续火记录</div>';
+      return;
+    }
+    if (d.error && !items.length) {
+      box.innerHTML = '<div class="empty"><b>续火中断</b>' + d.error + "</div>";
+      return;
+    }
+    var html = "";
+    items.forEach(function (it) {
+      var ok = it.success;
+      html +=
+        '<div class="ck-item">' +
+        '<span class="ck-flag ' + (ok ? "ok" : "bad") + '">' + (ok ? "✓" : "✕") + "</span>" +
+        '<div class="ck-info">' +
+        '<div class="ck-name">uid ' + it.uid + "</div>" +
+        '<div class="ck-msg ' + (ok ? "" : "bad") + '">' + (it.message || "") + "</div>" +
+        "</div></div>";
+    });
+    if (d.error) html += '<div class="ck-err">' + d.error + "</div>";
+    box.innerHTML = html;
+  }
+
+  function pollFire() {
+    api("/api/dm/fire/result").then(renderFireResult).catch(function () { /* 忽略 */ });
+  }
+
   /* ---------------- 动作 ---------------- */
   function startPost() {
     var body = {
@@ -714,6 +828,17 @@
   $("btn-checkin").addEventListener("click", startCheckin);
   $("btn-checkin-stop").addEventListener("click", stopJob);
   $("btn-refresh-checkin").addEventListener("click", pollCheckin);
+  $("btn-load-contacts").addEventListener("click", loadContacts);
+  $("btn-fire").addEventListener("click", fireDM);
+  $("btn-fire-stop").addEventListener("click", stopJob);
+  $("fire-list").addEventListener("change", function (e) {
+    if (e.target && e.target.type === "checkbox") {
+      var uid = e.target.getAttribute("data-uid");
+      if (e.target.checked) state.fireSelected[uid] = true;
+      else delete state.fireSelected[uid];
+      updateFireCount();
+    }
+  });
   $("btn-clear-log").addEventListener("click", function () {
     $("log-body").innerHTML = "";
   });
@@ -741,8 +866,11 @@
   pollLogs();
   pollCheckin();
   loadLogFiles();
+  loadContacts();
+  pollFire();
   setInterval(pollLogs, 1000);
   setInterval(loadStatus, 8000);
   setInterval(pollCheckin, 1500);
   setInterval(loadLogFiles, 30000);
+  setInterval(pollFire, 1500);
 })();

@@ -185,6 +185,19 @@ OFFICIAL_SCREEN_NAME: str = _str("OFFICIAL_SCREEN_NAME", "鞠婧祎")
 # 显式指定 uid（留空 = 每次自动按昵称查，有缓存）
 OFFICIAL_UID: str = _str("OFFICIAL_UID")
 
+# --------------------------------------------------------------------------
+# 4c. 私信续火（给好友每天发一条私信保火苗）
+# --------------------------------------------------------------------------
+# 要续火的好友 uid，逗号分隔（留空 = 在控制台里手动选择）
+FIRE_UID: str = _str("FIRE_UID")
+# 续火私信内容
+FIRE_TEXT: str = _str("FIRE_TEXT", "🔥")
+
+
+def fire_uid_list() -> list[str]:
+    """把 FIRE_UID 解析成去重后的 uid 列表。"""
+    return [u.strip() for u in FIRE_UID.split(",") if u.strip()]
+
 # True = 只允许用官方来源、且已在 manifest 登记的图；
 #        目录里手工丢进来的图一律不用（默认，符合「配图必须来自官微」的要求）
 IMAGE_REQUIRE_OFFICIAL: bool = _bool("IMAGE_REQUIRE_OFFICIAL", True)

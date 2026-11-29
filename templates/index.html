@@ -123,6 +123,34 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>私信续火</h2>
+          <span class="hint" id="fire-hint">—</span>
+          <div class="spacer"></div>
+          <button class="btn sm" id="btn-load-contacts">拉取联系人</button>
+        </div>
+        <div class="card-body">
+          <div class="field">
+            <label>选择要续火的好友 <span class="note" id="fire-count">未选择</span></label>
+            <div class="fire-list" id="fire-list">
+              <div class="empty">点「拉取联系人」加载私信好友列表<br>勾选后一键给所有选中好友发私信续火</div>
+            </div>
+          </div>
+          <div class="field">
+            <label>续火内容</label>
+            <input type="text" id="in-fire-text" value="🔥" placeholder="续火私信内容">
+          </div>
+          <div class="btn-row">
+            <button class="btn primary" id="btn-fire">一键续火</button>
+            <button class="btn danger" id="btn-fire-stop" disabled>停止</button>
+          </div>
+          <div class="checkin-list" id="fire-result">
+            <div class="empty">还没有续火记录</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>发帖控制</h2>
           <div class="spacer"></div>
           <span class="hint" id="engine-hint">auto</span>

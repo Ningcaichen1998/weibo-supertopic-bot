@@ -446,6 +446,35 @@ textarea { resize: vertical; line-height: 1.65; min-height: 150px; }
   border-top: 1px solid #f6d4d4;
 }
 
+/* ---------- 私信续火 ---------- */
+.fire-list {
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fcfcfd;
+  scrollbar-gutter: stable;
+}
+.fire-list::-webkit-scrollbar { width: 8px; }
+.fire-list::-webkit-scrollbar-thumb { background: #d5d9e2; border-radius: 8px; }
+
+.fire-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  user-select: none;
+}
+.fire-item:last-child { border-bottom: none; }
+.fire-item:hover { background: #f7f8fa; }
+.fire-item input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+.fire-item .nm { font-size: 13px; color: var(--text); word-break: break-all; }
+.fire-item .lt { font-size: 11px; color: var(--muted); margin-left: auto; white-space: nowrap; }
+
+
 
 /* ---------- 日志 ---------- */
 .console {

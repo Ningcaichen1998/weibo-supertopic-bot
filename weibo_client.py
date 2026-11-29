@@ -50,6 +50,9 @@ FOLLOWED_TOPICS_API = "https://weibo.com/ajax/profile/topicContent"  # 关注的
 FOLLOWED_TABID = "231093_-_chaohua"
 CHECKIN_API = "https://weibo.com/p/aj/general/button"  # 老版 ajax 代理（超话签到）
 CHECKIN_INNER_API = "http://i.huati.weibo.com/aj/super/checkin"  # 真实签到接口
+DM_CONTACTS_API = "https://api.weibo.com/webim/2/direct_messages/contacts.json"  # 私信联系人
+DM_SEND_API = "https://api.weibo.com/webim/2/direct_messages/new.json"            # 发私信
+DM_REFERER = "https://api.weibo.com/chat/"
 UPDATE_API = "https://weibo.com/ajax/statuses/update"  # 新版发帖
 LEGACY_PROXY = "https://weibo.com/p/aj/proxy"          # 老版超话 ajax 代理
 LEGACY_API_CODE = "http://i.huati.weibo.com/aj/super/create"
@@ -427,6 +430,66 @@ class WeiboClient:
 
         return {"code": code_num, "msg": msg, "message": message,
                 "success": success, "already": already}
+
+    # ------------------------------------------------------------------
+    # 2.6 私信（续火）
+    # ------------------------------------------------------------------
+    def _dm_headers(self) -> dict:
+        """私信接口在 api.weibo.com 域，Referer 指向私信页；
+        不带 Origin / XSRF，实测这样才能成功（发帖那套 headers 不适用）。"""
+        return {
+            "User-Agent": self.ua,
+            "Referer": DM_REFERER,
+            "Accept": "application/json, text/plain, */*",
+            "X-Requested-With": "XMLHttpRequest",
+        }
+
+    def list_contacts(self) -> list[dict]:
+        """拉私信联系人列表，返回 [{uid, name, last_text, last_at, unread}]。"""
+        try:
+            resp = self.session.get(DM_CONTACTS_API,
+                                    params={"special_source": "3"},
+                                    timeout=self.timeout,
+                                    headers=self._dm_headers())
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"拉取私信联系人失败：{exc}")
+
+        data = self._json(resp, "私信联系人")
+        contacts = data.get("contacts") or []
+        result = []
+        for c in contacts:
+            user = c.get("user") if isinstance(c.get("user"), dict) else {}
+            msg = c.get("message") if isinstance(c.get("message"), dict) else {}
+            uid = str(user.get("idstr") or user.get("id") or msg.get("sender_id") or "")
+            name = user.get("screen_name") or msg.get("sender_screen_name") or ""
+            result.append({
+                "uid": uid,
+                "name": name,
+                "last_text": str(msg.get("text") or ""),
+                "last_at": str(msg.get("created_at") or ""),
+                "unread": int(c.get("unread_count") or 0),
+            })
+        return result
+
+    def send_direct_message(self, uid: str, text: str) -> dict:
+        """给指定 uid 发私信，返回 {success, id, message}。"""
+        payload = {"uid": str(uid), "text": text,
+                   "_t": str(int(time.time() * 1000))}
+        try:
+            resp = self.session.post(DM_SEND_API, data=payload,
+                                     timeout=self.timeout,
+                                     headers=self._dm_headers())
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"发私信网络错误：{exc}")
+
+        data = self._json(resp, f"发私信({uid})")
+        msg_id = str(data.get("idstr") or data.get("id") or "")
+        if msg_id:
+            return {"success": True, "id": msg_id, "message": f"已发送（id {msg_id}）"}
+        err = str(data.get("error") or data.get("error_msg") or data.get("msg") or "")
+        if not err:
+            err = f"异常返回：{str(data)[:200]}"
+        return {"success": False, "id": "", "message": err}
 
     # ------------------------------------------------------------------
     # 3. 图片上传（接口方案用）
