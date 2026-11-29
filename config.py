@@ -134,6 +134,10 @@ def apply_user_agent(preset: str, custom: str = "") -> str:
         raise ValueError(f"未知的 UA 预设：{preset}")
     if preset == "custom" and not custom:
         raise ValueError("选了自定义 UA 就必须填内容")
+    if preset != "custom" and ua_is_mobile(preset):
+        raise ValueError(
+            f"「{ua_label(preset)}」是移动端指纹，weibo.com 会把手机 UA 强制跳到访客页、"
+            "接口全部失效；请改用 pc_chrome / pc_edge / mac_safari")
 
     UA_PRESET, UA_CUSTOM = preset, custom
     USER_AGENT = resolve_user_agent(preset, custom)
