@@ -184,6 +184,13 @@
         </div>
         <div class="card-body">
           <div class="field">
+            <label>随机生成 <span class="note">按应援格式生成，自动去重后入库</span></label>
+            <div class="row2">
+              <input type="number" id="in-gen-count" value="3" min="1" max="50" placeholder="生成几条">
+              <button class="btn sm" id="btn-gen-texts">生成并添加</button>
+            </div>
+          </div>
+          <div class="field">
             <label>一行一条，随机抽取</label>
             <textarea id="ta-texts" spellcheck="false" placeholder="#鞠婧祎[超话]# …"></textarea>
           </div>

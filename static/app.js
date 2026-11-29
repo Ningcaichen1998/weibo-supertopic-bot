@@ -223,6 +223,26 @@
     }).catch(function (e) { toast("保存失败：" + e.message, "err"); });
   }
 
+  function generateTexts() {
+    var count = parseInt($("in-gen-count").value, 10) || 3;
+    var btn = $("btn-gen-texts");
+    btn.disabled = true;
+    btn.textContent = "生成中…";
+    postJSON("/api/texts/generate", { count: count }).then(function (d) {
+      loadTexts();
+      if (d.added_count > 0) {
+        toast("已新增 " + d.added_count + " 条文案" + (d.skipped ? "（跳过重复 " + d.skipped + " 条）" : ""), "ok");
+      } else {
+        toast("生成的全部与现有重复，未新增", "err");
+      }
+    }).catch(function (e) {
+      toast("生成失败：" + e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = "生成并添加";
+    });
+  }
+
   /* ---------------- 日志 ---------------- */
   function classify(level, msg) {
     if (level === "ERROR" || level === "CRIT" || msg.indexOf("❌") >= 0) return "err";
@@ -575,6 +595,7 @@
     loadStatus();
   });
   $("btn-save-texts").addEventListener("click", saveTexts);
+  $("btn-gen-texts").addEventListener("click", generateTexts);
   $("btn-load-topics").addEventListener("click", loadTopics);
   $("btn-apply-topic").addEventListener("click", applyTopic);
   $("sel-topic").addEventListener("dblclick", applyTopic);

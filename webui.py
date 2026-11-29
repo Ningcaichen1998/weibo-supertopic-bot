@@ -292,6 +292,43 @@ def api_texts_save():
     return jsonify({"ok": True, "total": len(lines)})
 
 
+@app.post("/api/texts/generate")
+def api_texts_generate():
+    """随机生成 count 条文案并追加到文案库（与现有内容去重）。"""
+    payload = request.get_json(silent=True) or {}
+    try:
+        count = int(payload.get("count") or 1)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "数量必须是整数"}), 400
+    count = max(1, min(50, count))
+
+    from text_generator import generate_texts
+    existing = set(_texts())
+    generated = generate_texts(count)
+    added = [t for t in generated if t not in existing]
+
+    if added:
+        path = Path(config.TEXTS_FILE)
+        header = []
+        if path.exists():
+            for raw in path.read_text(encoding="utf-8").splitlines():
+                s = raw.strip()
+                if s.startswith("# ") or s.startswith("##") or s.startswith("//"):
+                    header.append(raw)
+                elif s:
+                    break
+        body = "\n".join(_texts() + added)
+        path.write_text(("\n".join(header) + "\n\n" + body + "\n") if header else body + "\n",
+                        encoding="utf-8")
+
+    skipped = len(generated) - len(added)
+    logging.getLogger("weibo.ui").info(
+        "随机生成 %d 条文案，新增 %d 条（跳过重复 %d 条）", len(generated), len(added), skipped)
+    return jsonify({"ok": True, "generated": generated, "added": added,
+                    "added_count": len(added), "skipped": skipped,
+                    "total": len(_texts())})
+
+
 # ---------------------------------------------------------------------------
 # 图库
 # ---------------------------------------------------------------------------
