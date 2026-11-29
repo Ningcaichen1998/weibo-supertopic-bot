@@ -74,8 +74,21 @@ SENTENCE_PAIRS: list[tuple[str, str]] = [
 ]
 
 
+def _ensure_period(s: str) -> str:
+    """句子末尾补句号（已以常见标点结尾就不再补）。"""
+    s = (s or "").strip()
+    if s and s[-1] in "。！？…!?.,，；;":
+        return s
+    return s + "."
+
+
 def _build(zh: str, en: str) -> str:
-    return f'{TOPIC_HASHTAGS}   "{zh}."  "{to_script(en)}."{MENTION}'
+    return f'{TOPIC_HASHTAGS}   "{_ensure_period(zh)}"  "{to_script(_ensure_period(en))}"{MENTION}'
+
+
+def build_from_zh(zh: str) -> str:
+    """只拼中文句（用于网上拉取的句子，没有对应英文花体）。"""
+    return f'{TOPIC_HASHTAGS}   "{_ensure_period(zh)}"{MENTION}'
 
 
 def generate_texts(count: int = 1) -> list[str]:

@@ -536,4 +536,5 @@ textarea { resize: vertical; line-height: 1.65; min-height: 150px; }
 }
 .ua-now.warn { color: #d1782f; opacity: 1; }
 .row-ua { display: grid; grid-template-columns: 1fr 96px; gap: 10px; }
+.row-fetch { display: grid; grid-template-columns: 62px 1fr 96px; gap: 10px; }
 #in-ua { font-size: 12.5px; }

@@ -243,6 +243,27 @@
     });
   }
 
+  function fetchTexts() {
+    var count = parseInt($("in-fetch-count").value, 10) || 3;
+    var category = $("in-fetch-cat").value;
+    var btn = $("btn-fetch-texts");
+    btn.disabled = true;
+    btn.textContent = "拉取中…";
+    postJSON("/api/texts/fetch", { count: count, category: category }).then(function (d) {
+      loadTexts();
+      if (d.added_count > 0) {
+        toast("网上拉取成功，新增 " + d.added_count + " 条" + (d.skipped ? "（跳过重复 " + d.skipped + " 条）" : ""), "ok");
+      } else {
+        toast("拉到的全部与现有重复，未新增", "err");
+      }
+    }).catch(function (e) {
+      toast("拉取失败：" + e.message, "err");
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = "网上拉取";
+    });
+  }
+
   /* ---------------- 日志 ---------------- */
   function classify(level, msg) {
     if (level === "ERROR" || level === "CRIT" || msg.indexOf("❌") >= 0) return "err";
@@ -596,6 +617,7 @@
   });
   $("btn-save-texts").addEventListener("click", saveTexts);
   $("btn-gen-texts").addEventListener("click", generateTexts);
+  $("btn-fetch-texts").addEventListener("click", fetchTexts);
   $("btn-load-topics").addEventListener("click", loadTopics);
   $("btn-apply-topic").addEventListener("click", applyTopic);
   $("sel-topic").addEventListener("dblclick", applyTopic);

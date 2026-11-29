@@ -184,10 +184,27 @@
         </div>
         <div class="card-body">
           <div class="field">
-            <label>随机生成 <span class="note">按应援格式生成，自动去重后入库</span></label>
+            <label>随机生成 <span class="note">本地词库，自动去重后入库</span></label>
             <div class="row2">
               <input type="number" id="in-gen-count" value="3" min="1" max="50" placeholder="生成几条">
               <button class="btn sm" id="btn-gen-texts">生成并添加</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>网上拉取 <span class="note">免费接口 · 一言 Hitokoto</span></label>
+            <div class="row-fetch">
+              <input type="number" id="in-fetch-count" value="3" min="1" max="20" placeholder="几条">
+              <select id="in-fetch-cat">
+                <option value="d">文学</option>
+                <option value="i">诗词</option>
+                <option value="j">网易云</option>
+                <option value="e">原创</option>
+                <option value="k">哲学</option>
+                <option value="h">影视</option>
+                <option value="a">动画</option>
+                <option value="">随机</option>
+              </select>
+              <button class="btn sm" id="btn-fetch-texts">网上拉取</button>
             </div>
           </div>
           <div class="field">

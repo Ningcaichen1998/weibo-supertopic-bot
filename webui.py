@@ -155,6 +155,22 @@ def _texts() -> list[str]:
     return out
 
 
+def _append_text_lines(new_lines: list[str]) -> None:
+    """把新文案追加到 texts.txt（保留文件头部的注释说明）。"""
+    path = Path(config.TEXTS_FILE)
+    header = []
+    if path.exists():
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            s = raw.strip()
+            if s.startswith("# ") or s.startswith("##") or s.startswith("//"):
+                header.append(raw)
+            elif s:
+                break
+    body = "\n".join(_texts() + new_lines)
+    path.write_text(("\n".join(header) + "\n\n" + body + "\n") if header else body + "\n",
+                    encoding="utf-8")
+
+
 def _official_manifest() -> dict:
     return load_manifest(config)
 
@@ -306,20 +322,8 @@ def api_texts_generate():
     existing = set(_texts())
     generated = generate_texts(count)
     added = [t for t in generated if t not in existing]
-
     if added:
-        path = Path(config.TEXTS_FILE)
-        header = []
-        if path.exists():
-            for raw in path.read_text(encoding="utf-8").splitlines():
-                s = raw.strip()
-                if s.startswith("# ") or s.startswith("##") or s.startswith("//"):
-                    header.append(raw)
-                elif s:
-                    break
-        body = "\n".join(_texts() + added)
-        path.write_text(("\n".join(header) + "\n\n" + body + "\n") if header else body + "\n",
-                        encoding="utf-8")
+        _append_text_lines(added)
 
     skipped = len(generated) - len(added)
     logging.getLogger("weibo.ui").info(
@@ -327,6 +331,41 @@ def api_texts_generate():
     return jsonify({"ok": True, "generated": generated, "added": added,
                     "added_count": len(added), "skipped": skipped,
                     "total": len(_texts())})
+
+
+@app.post("/api/texts/fetch")
+def api_texts_fetch():
+    """从网上（一言 Hitokoto）拉 count 条文案并追加到文案库。"""
+    payload = request.get_json(silent=True) or {}
+    try:
+        count = int(payload.get("count") or 3)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "数量必须是整数"}), 400
+    count = max(1, min(20, count))
+
+    from text_fetcher import CATEGORIES, fetch_texts
+    category = str(payload.get("category") or "d").strip()
+    if category not in CATEGORIES:
+        category = "d"
+
+    fetched = fetch_texts(count, category)
+    if not fetched:
+        return jsonify({"ok": False,
+                        "error": "拉取失败：接口多次无响应，稍后再试"}), 502
+
+    existing = set(_texts())
+    added = [t for t in fetched if t not in existing]
+    if added:
+        _append_text_lines(added)
+
+    skipped = len(fetched) - len(added)
+    logging.getLogger("weibo.ui").info(
+        "网上拉取 %d 条文案（%s），新增 %d 条（跳过重复 %d 条）",
+        len(fetched), CATEGORIES.get(category, category), len(added), skipped)
+    return jsonify({"ok": True, "fetched": fetched, "added": added,
+                    "added_count": len(added), "skipped": skipped,
+                    "total": len(_texts()),
+                    "categories": CATEGORIES})
 
 
 # ---------------------------------------------------------------------------
