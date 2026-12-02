@@ -17,6 +17,35 @@
 
   var $ = function (id) { return document.getElementById(id); };
 
+  /* ---------------- 界面偏好：记住上一次设置（localStorage） ---------------- */
+  var PREFS_KEY = "wb_prefs_v1";
+  var PREFS_FIELDS = [
+    "in-count", "in-dmin", "in-dmax", "in-engine",
+    "in-dry", "in-nodelay",
+    "in-gen-count", "in-fetch-count", "in-fetch-cat",
+    "in-pages", "in-limit"
+  ];
+  var prefs = {};
+  try { prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}"); } catch (e) { prefs = {}; }
+
+  function applyPrefsToForm() {
+    PREFS_FIELDS.forEach(function (id) {
+      var el = $(id);
+      if (!el || prefs[id] == null) return;
+      if (el.type === "checkbox") el.checked = !!prefs[id];
+      else el.value = prefs[id];
+    });
+  }
+
+  function persistPrefs() {
+    PREFS_FIELDS.forEach(function (id) {
+      var el = $(id);
+      if (!el) return;
+      prefs[id] = el.type === "checkbox" ? el.checked : el.value;
+    });
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) { /* 忽略 */ }
+  }
+
   /* ---------------- 小工具 ---------------- */
   function toast(msg, kind) {
     var box = $("toasts");
@@ -133,9 +162,9 @@
 
     var cfg = d.config || {};
     if (!document.activeElement || document.activeElement.tagName !== "INPUT") {
-      $("in-dmin").value = cfg.delay_min;
-      $("in-dmax").value = cfg.delay_max;
-      $("in-engine").value = cfg.engine || "auto";
+      $("in-dmin").value = prefs["in-dmin"] != null ? prefs["in-dmin"] : cfg.delay_min;
+      $("in-dmax").value = prefs["in-dmax"] != null ? prefs["in-dmax"] : cfg.delay_max;
+      $("in-engine").value = prefs["in-engine"] != null ? prefs["in-engine"] : (cfg.engine || "auto");
     }
     $("engine-hint").textContent = cfg.engine || "auto";
     renderUA(cfg);
@@ -1022,11 +1051,22 @@
   });
   $("btn-full-log").addEventListener("click", toggleFullLog);
 
+  /* 记住上一次设置：输入变化即保存到 localStorage */
+  PREFS_FIELDS.forEach(function (id) {
+    var el = $(id);
+    if (!el) return;
+    el.addEventListener("change", persistPrefs);
+    if (el.tagName === "INPUT" && el.type !== "checkbox") {
+      el.addEventListener("input", persistPrefs);
+    }
+  });
+
   document.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") startPost();
   });
 
   /* ---------------- 启动 ---------------- */
+  applyPrefsToForm();
   loadStatus();
   loadImages();
   loadTexts();
