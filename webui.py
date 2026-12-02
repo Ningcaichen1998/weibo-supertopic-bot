@@ -26,7 +26,8 @@ from flask import Flask, jsonify, request, send_file, render_template, g
 
 import config
 import main as cli
-from image_source import load_manifest, load_official_images, active_image_dir
+from image_source import (load_manifest, load_official_images, active_image_dir,
+                          KNOWN_OFFICIAL, OfficialImageSource)
 from logger_setup import register_extra_handler, setup_logging
 from state import DailyState
 from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
@@ -692,11 +693,20 @@ def api_settings_set():
         new_name = str(payload.get("official_screen_name")
                        if payload.get("official_screen_name") is not None
                        else config.OFFICIAL_SCREEN_NAME or "").strip()
-        new_uid = str(payload.get("official_uid")
-                      if payload.get("official_uid") is not None
-                      else config.OFFICIAL_UID or "").strip()
+        new_uid = str(payload.get("official_uid") or "").strip()
         if not new_name and not new_uid:
             return jsonify({"ok": False, "error": "图库来源：昵称或 uid 至少填一个"}), 400
+
+        # uid 留空时自动反查：先查已知映射，再走接口。这样只填昵称也能
+        # 对齐到 images/<uid>/ 目录，不会因 uid 缺失而让旧图库"消失"。
+        if new_name and not new_uid:
+            new_uid = KNOWN_OFFICIAL.get(new_name, "")
+            if not new_uid and config.COOKIE:
+                try:
+                    acct = OfficialImageSource(_client(), config).resolve_account(new_name)
+                    new_uid = str(acct.get("uid") or "")
+                except (CookieExpired, WeiboAPIError):
+                    new_uid = ""
 
         changed = (new_name != (config.OFFICIAL_SCREEN_NAME or "")) or \
                   (new_uid != (config.OFFICIAL_UID or ""))
@@ -708,7 +718,11 @@ def api_settings_set():
             # 不清空旧图库：每个博主一个文件夹，切换后直接复用，下次切回来还在
             _cache.clear()
             label = new_name or f"uid {new_uid}"
-            messages.append(f"图库来源已改为「{label}」，各博主图库独立保存、互不清空")
+            if new_name and new_uid:
+                messages.append(f"图库来源已改为「{label}」（uid {new_uid}），各博主图库独立保存、互不清空")
+            else:
+                messages.append(f"图库来源已改为「{label}」" +
+                                ("" if new_uid else "（未解析到 uid，将按昵称目录保存）"))
         else:
             messages.append("图库来源没有变化")
 

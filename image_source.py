@@ -93,9 +93,12 @@ def active_image_dir(cfg=config) -> Path:
     每个博主一个文件夹，切换图源时不清空旧博主的图，下次切回来直接复用。
     """
     uid = (getattr(cfg, "OFFICIAL_UID", "") or "").strip()
+    name = (getattr(cfg, "OFFICIAL_SCREEN_NAME", "") or "").strip()
+    # uid 丢失时，若昵称是已知账号，则回退用其 uid 目录，避免旧图库"消失"
+    if not uid and name:
+        uid = KNOWN_OFFICIAL.get(name, "")
     if uid:
         return Path(cfg.IMAGE_PATH) / uid
-    name = (getattr(cfg, "OFFICIAL_SCREEN_NAME", "") or "").strip()
     return Path(cfg.IMAGE_PATH) / (_sanitize_name(name) if name else "_default")
 
 

@@ -632,7 +632,7 @@
     var name = $("in-off-name").value.trim();
     var uid = $("in-off-uid").value.trim();
     if (!name && !uid) { toast("昵称或 uid 至少填一个", "err"); return; }
-    if (name && !confirm("图源改为「" + name + "」会清空现有图库（旧来源的图不能复用）。继续？")) {
+    if (name && !confirm("图源改为「" + name + "」，各博主图库独立保存、互不清空。继续？")) {
       return;
     }
     var btn = $("btn-save-off");
