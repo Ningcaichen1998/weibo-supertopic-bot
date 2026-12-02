@@ -967,7 +967,7 @@
   $("btn-fetch-texts").addEventListener("click", fetchTexts);
   $("btn-load-topics").addEventListener("click", loadTopics);
   $("btn-apply-topic").addEventListener("click", applyTopic);
-  $("sel-topic").addEventListener("dblclick", applyTopic);
+  $("sel-topic").addEventListener("change", applyTopic);
   $("btn-logout").addEventListener("click", logoutAccount);
   $("btn-cancel-cookie").addEventListener("click", function () {
     $("cookie-field").hidden = true;
