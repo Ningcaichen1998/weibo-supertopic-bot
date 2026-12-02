@@ -26,7 +26,7 @@ from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="微博超话自动发帖（Cookie 登录）",
+        description="微博超话助手（Cookie 登录）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--count", type=int, default=1, help="本次最多发几条（默认 1）")

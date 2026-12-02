@@ -1338,14 +1338,14 @@ def _clear_image_library() -> None:
 
 # ---------------------------------------------------------------------------
 def main_entry() -> int:
-    parser = argparse.ArgumentParser(description="微博超话发帖 - 本地 Web 控制台")
+    parser = argparse.ArgumentParser(description="微博超话助手 - 本地 Web 控制台")
     parser.add_argument("--port", type=int, default=5000, help="端口（默认 5000）")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
 
     setup_logging(config.LOG_DIR)
     url = f"http://127.0.0.1:{args.port}"
-    print(f"\n  微博超话发帖控制台 → {url}\n  （只监听本机，Ctrl+C 退出）\n")
+    print(f"\n  微博超话助手 → {url}\n  （只监听本机，Ctrl+C 退出）\n")
 
     if not args.no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
