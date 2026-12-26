@@ -29,6 +29,17 @@
 
 ### 1. 获取 Cookie
 
+**方法一（推荐）：浏览器扩展 Cookie-Editor**
+
+1. 在 Chrome / Edge 应用商店安装扩展 **Cookie-Editor**
+2. 打开 https://weibo.com 并登录
+3. 点工具栏上的 Cookie-Editor 图标 → 点底部的 **Export（导出）**
+4. 导出格式选 **Header String**（头部字符串）
+5. 复制整串（形如 `SUB=_2A25...; SUBP=0033Wr...; XSRF-TOKEN=abc123...`）
+6. 粘到 `.env` 的 `WEIBO_COOKIE=`（不加引号、不换行）
+
+**方法二：F12 手动复制**
+
 1. Chrome 打开 https://weibo.com ，确认**已登录**
 2. `F12` → **Network** → 刷新页面（F5）
 3. 点任意一条 `weibo.com` 请求 → **Request Headers** 里的 `Cookie:`，整行复制
