@@ -16,6 +16,7 @@ import os
 import random
 import re
 import shutil
+import sys
 import threading
 import time
 import webbrowser
@@ -33,6 +34,11 @@ from state import DailyState
 from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
+if getattr(sys, "frozen", False):
+    # 打包成 exe 后：模板与静态资源在 PyInstaller 的临时解压目录里
+    _base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    app = Flask(__name__, static_folder=str(_base / "static"),
+                template_folder=str(_base / "templates"))
 try:
     app.json.ensure_ascii = False          # Flask 2.3+
 except Exception:                          # noqa: BLE001 - 老版本走配置项

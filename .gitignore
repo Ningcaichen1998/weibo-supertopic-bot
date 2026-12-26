@@ -12,3 +12,7 @@ __pycache__/
 *.pyc
 _ui.log
 _*.json
+build/
+dist/
+release/
+*.spec

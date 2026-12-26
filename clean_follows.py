@@ -34,7 +34,10 @@ from pathlib import Path
 import config
 from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
 PROCESSED_FILES = {
     "unfollow": BASE_DIR / "clean_unfollow.json",
     "remove-fans": BASE_DIR / "clean_removefans.json",
