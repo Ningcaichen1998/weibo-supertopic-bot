@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""微博关注 / 粉丝批量清理工具。
+
+按「是否有 V 认证」过滤，批量取消关注（我的关注）或移除粉丝（我的粉丝）。
+复用 weibo_client.WeiboClient，Cookie 从 .env 的 WEIBO_COOKIE 读取。
+
+用法：
+    # 取消关注（默认只处理无 V；加 --all 处理全部）
+    python clean_follows.py --mode unfollow --dry-run        # 预览
+    python clean_follows.py --mode unfollow --yes            # 执行
+    python clean_follows.py --mode unfollow --all --yes      # 含 V 全部取关
+
+    # 移除粉丝
+    python clean_follows.py --mode remove-fans --dry-run     # 预览
+    python clean_follows.py --mode remove-fans --all --yes   # 移除所有粉丝
+
+    # 其它：--limit 20 先试 20 个；--delay-min/--delay-max 调操作间隔
+
+退出码：0 正常 / 1 配置或参数问题 / 2 Cookie 失效
+断点续传：已处理 uid 写入 clean_unfollow.json / clean_removefans.json，
+中途中断重跑会自动跳过。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+import time
+from pathlib import Path
+
+import config
+from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
+
+BASE_DIR = Path(__file__).resolve().parent
+PROCESSED_FILES = {
+    "unfollow": BASE_DIR / "clean_unfollow.json",
+    "remove-fans": BASE_DIR / "clean_removefans.json",
+}
+
+
+def log(msg: str) -> None:
+    print("[*] " + msg, flush=True)
+
+
+def warn(msg: str) -> None:
+    print("[!] " + msg, flush=True)
+
+
+def is_verified(u: dict) -> bool:
+    """有 V 认证返回 True。verified 为真，或 verified_type 不是 -1。"""
+    if u.get("verified") is True:
+        return True
+    vt = u.get("verified_type")
+    return vt is not None and vt != -1
+
+
+def load_processed(path: Path) -> set[str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {str(x) for x in data.get("uids", [])}
+    except (FileNotFoundError, ValueError, OSError):
+        return set()
+
+
+def save_processed(path: Path, uids: set[str]) -> None:
+    path.write_text(
+        json.dumps({"uids": sorted(uids)}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def fetch_all(client: WeiboClient, relate: str) -> list[dict]:
+    """翻页拉全量列表，返回 [{uid,name,verified,verified_type,follow_me}, ...]。"""
+    items: list[dict] = []
+    total: int | None = None
+    page = 1
+    while True:
+        batch, total = client.list_friendships(page=page, relate=relate)
+        if not batch:
+            break
+        items.extend(batch)
+        log("已抓取 %d / %s 个%s" % (
+            len(items), total if total is not None else "?", "粉丝" if relate == "fans" else "关注"))
+        if total and len(items) >= total:
+            break
+        page += 1
+        time.sleep(random.uniform(0.3, 0.8))
+    return items
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="微博关注/粉丝批量清理")
+    parser.add_argument("--mode", choices=["unfollow", "remove-fans"], default="unfollow",
+                        help="unfollow=取消关注 / remove-fans=移除粉丝")
+    parser.add_argument("--all", action="store_true",
+                        help="处理所有用户（含 V 认证），默认只处理无 V")
+    parser.add_argument("--dry-run", action="store_true", help="只预览，不执行")
+    parser.add_argument("--yes", action="store_true", help="跳过交互确认（危险，慎用）")
+    parser.add_argument("--limit", type=int, default=None, help="最多处理 N 个（调试用）")
+    parser.add_argument("--delay-min", type=float, default=2.0, help="每次操作最小延时秒数")
+    parser.add_argument("--delay-max", type=float, default=5.0, help="每次操作最大延时秒数")
+    args = parser.parse_args()
+
+    relate = "fans" if args.mode == "remove-fans" else "follow"
+    action_name = "移除粉丝" if args.mode == "remove-fans" else "取消关注"
+    processed_file = PROCESSED_FILES[args.mode]
+
+    if not config.COOKIE:
+        warn("WEIBO_COOKIE 为空，请先复制 Cookie 到 .env")
+        return 1
+
+    client = WeiboClient(config.COOKIE, timeout=config.REQUEST_TIMEOUT,
+                         user_agent=config.USER_AGENT)
+    ok, msg = client.validate_cookie()
+    if not ok:
+        warn(msg)
+        return 2
+    log(msg)
+
+    processed = load_processed(processed_file)
+    log("已读取断点记录：%d 个 uid 已处理过" % len(processed))
+
+    log("开始抓取%s列表..." % ("粉丝" if relate == "fans" else "关注"))
+    try:
+        users = fetch_all(client, relate)
+    except (CookieExpired, WeiboAPIError) as exc:
+        warn(str(exc))
+        return 2
+    log("共抓到 %d 个%s" % (len(users), "粉丝" if relate == "fans" else "关注"))
+
+    targets = []
+    for u in users:
+        if u.get("uid") in processed:
+            continue
+        if args.all or not is_verified(u):
+            targets.append(u)
+
+    scope = "全部" if args.all else "无 V 认证"
+    log("其中「%s」且未处理过的共 %d 个" % (scope, len(targets)))
+
+    if args.limit is not None:
+        targets = targets[:args.limit]
+        log("已按 --limit 截取为 %d 个" % len(targets))
+
+    if not targets:
+        log("没有需要处理的用户，结束。")
+        return 0
+
+    log("-" * 60)
+    log("预览（前 20 个）：")
+    for u in targets[:20]:
+        log("  - %s (uid=%s, verified_type=%s)" % (
+            u.get("name", "?"), u.get("uid"), u.get("verified_type")))
+    if len(targets) > 20:
+        log("  ... 其余 %d 个省略" % (len(targets) - 20))
+    log("-" * 60)
+
+    if args.dry_run:
+        log("DRY-RUN 模式，不执行任何操作。")
+        return 0
+
+    log("即将执行：%s，共 %d 个用户。" % (action_name, len(targets)))
+    if not args.yes:
+        confirm = input("输入 y 确认执行，其他任意键取消：").strip().lower()
+        if confirm != "y":
+            log("已取消。")
+            return 0
+
+    ok_count = fail = 0
+    fail_streak = 0
+    for i, u in enumerate(targets, 1):
+        uid = u.get("uid", "")
+        name = u.get("name", "?")
+        try:
+            if args.mode == "unfollow":
+                success = client.unfollow(uid)
+            else:
+                success = client.remove_fan(uid)
+        except (CookieExpired, WeiboAPIError) as exc:
+            warn("[%d/%d] %s失败 %s (uid=%s)：%s" % (i, len(targets), action_name, name, uid, exc))
+            fail += 1
+            fail_streak += 1
+            if fail_streak >= 5:
+                warn("连续失败 %d 次，疑似被风控，已暂停。稍后重跑会自动跳过已处理。" % fail_streak)
+                break
+            continue
+
+        if success:
+            ok_count += 1
+            fail_streak = 0
+            processed.add(uid)
+            log("[%d/%d] 已%s %s (uid=%s)" % (i, len(targets), action_name, name, uid))
+        else:
+            fail += 1
+            fail_streak += 1
+            warn("[%d/%d] %s失败 %s (uid=%s)" % (i, len(targets), action_name, name, uid))
+
+        save_processed(processed_file, processed)
+
+        if fail_streak >= 5:
+            warn("连续失败 %d 次，疑似被风控，已暂停。稍后重跑会自动跳过已处理。" % fail_streak)
+            break
+
+        time.sleep(random.uniform(args.delay_min, args.delay_max))
+
+    log("-" * 60)
+    log("执行完成：成功 %d 个，失败 %d 个，待处理 %d 个。" % (
+        ok_count, fail, len(targets) - ok_count - fail))
+    log("断点已保存到 %s" % processed_file)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        log("用户中断，断点已保存，下次重跑会自动跳过已处理用户。")
+        sys.exit(130)

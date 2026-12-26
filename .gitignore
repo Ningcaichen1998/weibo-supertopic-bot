@@ -1,6 +1,8 @@
 .env
 state.json
 fire_targets.json
+clean_unfollow.json
+clean_removefans.json
 logs/
 images/*
 !images/.gitkeep

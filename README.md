@@ -19,6 +19,7 @@
 | 配图 | 只从指定官方微博抓取，三重归属校验 + 上传前压缩；**按博主分文件夹保存，切换图源不清空旧图库** |
 | 发帖 | requests 接口优先，被风控自动切真实浏览器；随机延迟、每日上限 |
 | 私信续火 | 拉关注列表/私信联系人 → 搜索勾选/手动填 uid → 目标管理 → 多行文案随机 → 一键群发，自动排除已添加目标 |
+| 关注/粉丝清理 | 批量取消关注 / 移除粉丝，可按「无 V 认证」过滤，断点续传 + 随机延时防风控 |
 | 调试 | 进程自杀、日志持久化 + 历史日志回看、完全日志（记录所有请求/操作/程序日志） |
 | 控制台 | 本地 Web 界面，实时日志 + 历史日志查看，随时停止 |
 
@@ -134,6 +135,37 @@ python main.py --engine playwright        # 强制走真实浏览器
 
 ---
 
+## 关注/粉丝清理
+
+`clean_follows.py` 批量取消关注或移除粉丝，可按「是否有 V 认证」过滤：
+
+| 参数 | 说明 |
+|---|---|
+| `--mode unfollow` | 取消关注（我的关注） |
+| `--mode remove-fans` | 移除粉丝（我的粉丝） |
+| `--all` | 处理所有用户；不加则只处理无 V 认证的 |
+| `--dry-run` | 只预览不执行（强烈建议先跑） |
+| `--yes` | 跳过交互确认 |
+| `--limit N` | 最多处理 N 个（先小批量试水） |
+| `--delay-min / --delay-max` | 操作间隔秒数（防风控，默认 2~5） |
+
+示例：
+
+```bash
+python clean_follows.py --mode unfollow --dry-run      # 预览要取关的无 V 关注
+python clean_follows.py --mode unfollow --yes          # 执行取关
+python clean_follows.py --mode remove-fans --all --yes # 移除所有粉丝（含 V）
+```
+
+要点：
+
+- 移除粉丝是「软移除」：对方从你的粉丝列表消失、仍关注你、收不到通知（不是拉黑）。
+- 已处理 uid 写入 `clean_unfollow.json` / `clean_removefans.json`（已加入 .gitignore），中断重跑自动跳过。
+- 接口实测（2026-12）：取关走 `aj/f/unfollow`（成功码 `code=100000`），移除粉丝走
+  `ajax/profile/destroyFollowers`（成功 `ok=1`）；旧接口 `aj/f/removeFan` 已废弃（一直「系统繁忙」）。
+
+---
+
 ## 调试功能
 
 控制台顶栏右侧提供三个调试开关，均不影响发帖主流程：
@@ -154,7 +186,8 @@ weibo-supertopic-bot/
 ├── .env.example           # 配置模板
 ├── logger_setup.py        # 日志（控制台 + 文件轮转）
 ├── state.py               # 每日计数持久化
-├── weibo_client.py        # HTTP 层：登录校验 / 超话 / 签到 / 传图 / 发帖 / 私信续火
+├── weibo_client.py        # HTTP 层：登录校验 / 超话 / 签到 / 传图 / 发帖 / 私信续火 / 关注粉丝清理
+├── clean_follows.py       # 关注/粉丝批量清理（取消关注 / 移除粉丝）
 ├── image_source.py        # 官方配图抓取 + 归属校验 + 压缩 + 按博主分目录
 ├── text_generator.py      # 文案本地随机生成（中英文句对 + 花体转换）
 ├── text_fetcher.py        # 文案网上拉取（一言 Hitokoto）

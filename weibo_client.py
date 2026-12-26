@@ -53,7 +53,9 @@ CHECKIN_INNER_API = "http://i.huati.weibo.com/aj/super/checkin"  # 真实签到�
 DM_CONTACTS_API = "https://api.weibo.com/webim/2/direct_messages/contacts.json"  # 私信联系人
 DM_SEND_API = "https://api.weibo.com/webim/2/direct_messages/new.json"            # 发私信
 DM_REFERER = "https://api.weibo.com/chat/"
-FOLLOWINGS_API = "https://weibo.com/ajax/friendships/friends"  # 关注列表
+FOLLOWINGS_API = "https://weibo.com/ajax/friendships/friends"  # 关注/粉丝列表（relate 参数区分）
+UNFOLLOW_API = "https://weibo.com/aj/f/unfollow"               # 取消关注（老版 aj 接口，实测可用）
+DESTROY_FOLLOWERS_API = "https://weibo.com/ajax/profile/destroyFollowers"  # 移除粉丝
 UPDATE_API = "https://weibo.com/ajax/statuses/update"  # 新版发帖
 LEGACY_PROXY = "https://weibo.com/p/aj/proxy"          # 老版超话 ajax 代理
 LEGACY_API_CODE = "http://i.huati.weibo.com/aj/super/create"
@@ -515,6 +517,75 @@ class WeiboClient:
                 "name": u.get("screen_name") or u.get("name") or "",
             })
         return result, total
+
+    # ------------------------------------------------------------------
+    # 2.7 关注 / 粉丝清理
+    # ------------------------------------------------------------------
+    def list_friendships(self, page: int = 1, relate: str = "follow") -> tuple[list[dict], int]:
+        """拉关注（relate=follow）或粉丝（relate=fans）列表，返回 (items, total_number)。
+
+        相比 list_followings，这里多带回 verified / verified_type / follow_me，
+        供「只清理无 V 用户」过滤用。
+
+        注意：
+        - 关注列表总数在 total_number，粉丝列表总数在 followers_count（字段不一致）。
+        - 粉丝列表每页数量可能少于 20（微博会过滤异常账号），不能用「少于 20 = 最后一页」
+          判断翻完，要翻到 items 为空或达到总数。
+        """
+        params = {"uid": self.get_uid(), "page": int(page), "count": 20, "relate": relate}
+        if relate == "fans":
+            params["fansSortType"] = "fansCount"
+        try:
+            resp = self.session.get(FOLLOWINGS_API, params=params,
+                                    timeout=self.timeout, headers=self._headers())
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"拉取{'粉丝' if relate == 'fans' else '关注'}列表失败：{exc}")
+
+        data = self._json(resp, f"{'粉丝' if relate == 'fans' else '关注'}列表")
+        users = data.get("users") or []
+        total = int(data.get("total_number") or data.get("followers_count") or 0)
+        result = []
+        for u in users:
+            result.append({
+                "uid": str(u.get("idstr") or u.get("id") or ""),
+                "name": u.get("screen_name") or u.get("name") or "",
+                "verified": bool(u.get("verified")),
+                "verified_type": u.get("verified_type"),
+                "follow_me": u.get("follow_me") is True,
+            })
+        return result, total
+
+    def unfollow(self, uid: str) -> bool:
+        """取消关注某个用户。成功返回 True。
+
+        实测（2026-12）：新版 /ajax/friendships/destroy|destory 均已 404，
+        现在走老版 /aj/f/unfollow，成功码 code=100000。
+        """
+        payload = {"ajwvr": "6", "uid": str(uid), "__rnd": str(int(time.time() * 1000))}
+        try:
+            resp = self.session.post(UNFOLLOW_API, data=payload,
+                                     timeout=self.timeout, headers=self._headers())
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"取消关注网络错误：{exc}")
+
+        data = self._json(resp, f"取消关注({uid})")
+        return str(data.get("code")) == "100000"
+
+    def remove_fan(self, uid: str) -> bool:
+        """移除粉丝。成功返回 True。
+
+        实测（2026-12）：旧接口 /aj/f/removeFan 已废弃（一直「系统繁忙」），
+        现在走 /ajax/profile/destroyFollowers，成功返回 ok=1。
+        """
+        payload = {"uid": str(uid)}
+        try:
+            resp = self.session.post(DESTROY_FOLLOWERS_API, data=payload,
+                                     timeout=self.timeout, headers=self._headers())
+        except requests.RequestException as exc:
+            raise WeiboAPIError(f"移除粉丝网络错误：{exc}")
+
+        data = self._json(resp, f"移除粉丝({uid})")
+        return data.get("ok") == 1
 
     # ------------------------------------------------------------------
     # 3. 图片上传（接口方案用）
