@@ -17,11 +17,21 @@
 from __future__ import annotations
 
 import logging
+import os
 import random
+import sys
 from pathlib import Path
 
 import config
 from weibo_client import parse_cookie_string
+
+# frozen（打包成 exe）时：浏览器内核随包放在 exe 同目录的 browsers/ 下，
+# 用 PLAYWRIGHT_BROWSERS_PATH 告诉 playwright 去哪里找，否则它只会找默认的
+# %LOCALAPPDATA%\ms-playwright（换台机器可能没有）。用户自己设的环境变量优先。
+if getattr(sys, "frozen", False):
+    _bundled = Path(sys.executable).resolve().parent / "browsers"
+    if _bundled.is_dir():
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(_bundled))
 
 # Cookie 属性名，注入浏览器时要剔除
 COOKIE_ATTRS = {"path", "domain", "expires", "max-age", "httponly",
