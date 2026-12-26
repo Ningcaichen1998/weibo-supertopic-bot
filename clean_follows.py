@@ -15,6 +15,9 @@
     python clean_follows.py --mode remove-fans --dry-run     # 预览
     python clean_follows.py --mode remove-fans --all --yes   # 移除所有粉丝
 
+    # 只处理最近 30 天没发过微博的（按最新微博 id 反推时间）
+    python clean_follows.py --mode unfollow --inactive-days 30 --dry-run
+
     # 其它：--limit 20 先试 20 个；--delay-min/--delay-max 调操作间隔
 
 退出码：0 正常 / 1 配置或参数问题 / 2 Cookie 失效
@@ -60,6 +63,31 @@ def is_verified(u: dict) -> bool:
     return vt is not None and vt != -1
 
 
+def weibo_id_to_timestamp(wid: str) -> float:
+    """微博 status_id（雪花 ID）反推发布时间戳（秒）。epoch=515483463。"""
+    try:
+        return (int(wid) >> 22) + 515483463
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def last_post_days_ago(u: dict) -> float | None:
+    """距上次发微博的天数；从未发过（无 id / 0 条微博）返回 None。"""
+    sid = u.get("status_id") or ""
+    if not sid or int(u.get("statuses_count") or 0) == 0:
+        return None
+    ts = weibo_id_to_timestamp(sid)
+    if ts <= 0:
+        return None
+    return (time.time() - ts) / 86400
+
+
+def is_inactive(u: dict, days: int) -> bool:
+    """最近 days 天从未发过微博（从未发过也算）。"""
+    d = last_post_days_ago(u)
+    return d is None or d > days
+
+
 def load_processed(path: Path) -> set[str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -103,6 +131,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="只预览，不执行")
     parser.add_argument("--yes", action="store_true", help="跳过交互确认（危险，慎用）")
     parser.add_argument("--limit", type=int, default=None, help="最多处理 N 个（调试用）")
+    parser.add_argument("--inactive-days", type=int, default=None,
+                        help="只处理最近 N 天从未发过微博的用户（按最新微博 id 反推时间）")
     parser.add_argument("--delay-min", type=float, default=2.0, help="每次操作最小延时秒数")
     parser.add_argument("--delay-max", type=float, default=5.0, help="每次操作最大延时秒数")
     args = parser.parse_args()
@@ -138,11 +168,16 @@ def main() -> int:
     for u in users:
         if u.get("uid") in processed:
             continue
-        if args.all or not is_verified(u):
-            targets.append(u)
+        if not (args.all or not is_verified(u)):
+            continue
+        if args.inactive_days is not None and not is_inactive(u, args.inactive_days):
+            continue
+        targets.append(u)
 
-    scope = "全部" if args.all else "无 V 认证"
-    log("其中「%s」且未处理过的共 %d 个" % (scope, len(targets)))
+    scope_parts = ["全部" if args.all else "无 V 认证"]
+    if args.inactive_days is not None:
+        scope_parts.append("最近 %d 天未发博" % args.inactive_days)
+    log("其中「%s」且未处理过的共 %d 个" % (" + ".join(scope_parts), len(targets)))
 
     if args.limit is not None:
         targets = targets[:args.limit]
@@ -155,8 +190,10 @@ def main() -> int:
     log("-" * 60)
     log("预览（前 20 个）：")
     for u in targets[:20]:
-        log("  - %s (uid=%s, verified_type=%s)" % (
-            u.get("name", "?"), u.get("uid"), u.get("verified_type")))
+        last = last_post_days_ago(u)
+        last_str = "从未发博" if last is None else ("%.0f 天前" % last)
+        log("  - %s (uid=%s, verified_type=%s, 上次发博:%s)" % (
+            u.get("name", "?"), u.get("uid"), u.get("verified_type"), last_str))
     if len(targets) > 20:
         log("  ... 其余 %d 个省略" % (len(targets) - 20))
     log("-" * 60)

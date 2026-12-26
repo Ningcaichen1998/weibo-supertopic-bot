@@ -552,6 +552,8 @@ class WeiboClient:
                 "verified": bool(u.get("verified")),
                 "verified_type": u.get("verified_type"),
                 "follow_me": u.get("follow_me") is True,
+                "status_id": str(u.get("status_id") or u.get("status_idstr") or ""),
+                "statuses_count": int(u.get("statuses_count") or 0),
             })
         return result, total
 

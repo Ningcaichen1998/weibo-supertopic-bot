@@ -158,6 +158,7 @@ python main.py --engine playwright        # 强制走真实浏览器
 | `--dry-run` | 只预览不执行（强烈建议先跑） |
 | `--yes` | 跳过交互确认 |
 | `--limit N` | 最多处理 N 个（先小批量试水） |
+| `--inactive-days N` | 只处理最近 N 天从未发过微博的用户（按最新微博 id 反推时间） |
 | `--delay-min / --delay-max` | 操作间隔秒数（防风控，默认 2~5） |
 
 示例：
