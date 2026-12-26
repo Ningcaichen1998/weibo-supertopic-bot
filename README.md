@@ -71,10 +71,24 @@ cp .env.example .env               # Windows: copy .env.example .env
 
 ### 4. 运行
 
-**方式 A：Web 控制台（推荐）** —— 双击 `启动-微博超话控制台.bat`，自动装依赖、启动并打开浏览器；
+**方式 A：发行包（免安装，推荐给普通用户）**
+
+从 [Releases](https://github.com/Ningcaichen1998/weibo-supertopic-bot/releases) 下载
+`weibo-supertopic-bot-win64.zip`，解压后（无需安装 Python 或任何依赖，浏览器内核已内置）：
+
+1. 把 `.env.example` 复制为 `.env`，填入 Cookie（见上文「获取 Cookie」）
+2. 双击 `weibo-supertopic-bot.exe` 启动 Web 控制台
+3. 或用命令行：
+   ```bash
+   weibo-bot.exe --check                                # 发帖体检
+   clean-follows.exe --mode unfollow --dry-run          # 关注清理预览
+   clean-follows.exe --mode unfollow --inactive-days 30 --dry-run   # 按不活跃筛选
+   ```
+
+**方式 B：Web 控制台（源码运行）** —— 双击 `启动-微博超话控制台.bat`，自动装依赖、启动并打开浏览器；
 或手动 `python webui.py`（`--port 8080` 换端口，`--no-browser` 不开浏览器）。
 
-**方式 B：命令行**
+**方式 C：命令行（源码运行）**
 
 ```bash
 python main.py --check                    # 体检（只读，强烈建议先跑）
