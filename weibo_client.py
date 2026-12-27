@@ -33,6 +33,7 @@ import logging
 import mimetypes
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -60,6 +61,7 @@ UPDATE_API = "https://weibo.com/ajax/statuses/update"  # 新版发帖
 LEGACY_PROXY = "https://weibo.com/p/aj/proxy"          # 老版超话 ajax 代理
 LEGACY_API_CODE = "http://i.huati.weibo.com/aj/super/create"
 PIC_UPLOAD_API = "https://picupload.weibo.com/interface/pic_upload.php"
+MYMBLOG_API = "https://weibo.com/ajax/statuses/mymblog"  # 官方微博时间线（抓图用）
 
 LEGACY_SUCCESS_CODES = {"100000"}
 LOGIN_HINTS = ("未登录", "请先登录", "登录已", "login", "passport", "cookie")
@@ -91,15 +93,24 @@ def mask_cookie(key: str, value: str) -> str:
 
 
 def mask_sensitive_data(text: str) -> str:
-    """脱敏文本中的敏感 Cookie / Token 片段。"""
+    """脱敏文本中的敏感 Cookie / Token 片段。
+
+    匹配 key=value 形式，value 中可能含分号/空格以外的一切字符。
+    长度 > 12 的值只保留前后各 4 位，否则替换为 ***。
+    """
     masked = text
     for key in _COOKIE_SENSITIVE_KEYS:
-        # 匹配 key=value 形式
+        # 匹配 key=value 直到遇到分号、空格、换行或字符串结尾
         pattern = re.compile(
-            rf"({re.escape(key)}=)([^;\\s]{{4}})[^;\\s]*([^;\\s]{{4}})",
+            rf"({re.escape(key)}=)([^;\s\n]+)",
             re.I,
         )
-        masked = pattern.sub(r"\1\2...\3", masked)
+        def _mask_val(m: re.Match) -> str:
+            prefix, val = m.group(1), m.group(2)
+            if len(val) <= 12:
+                return f"{prefix}***"
+            return f"{prefix}{val[:4]}...{val[-4:]}"
+        masked = pattern.sub(_mask_val, masked)
     return masked
 
 
@@ -175,7 +186,6 @@ def human_sleep(seconds: float, log: logging.Logger, reason: str = "",
 # ---------------------------------------------------------------------------
 # 端点配置（提取为 dataclass，方便测试时注入 mock URL）
 # ---------------------------------------------------------------------------
-from dataclasses import dataclass, field
 
 
 @dataclass
@@ -199,6 +209,7 @@ class Endpoints:
     legacy_proxy: str = LEGACY_PROXY
     legacy_api_code: str = LEGACY_API_CODE
     pic_upload_api: str = PIC_UPLOAD_API
+    mymblog_api: str = MYMBLOG_API
 
 
 # ---------------------------------------------------------------------------

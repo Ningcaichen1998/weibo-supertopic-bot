@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import random
+import time
+
 import requests
 
 from text_generator import build_from_zh
@@ -55,8 +58,10 @@ def fetch_texts(count: int = 3, category: str = "d", timeout: int = 15) -> list[
         try:
             sentence = fetch_one(category, timeout=timeout)
         except Exception:                      # noqa: BLE001 - 网络抖动就重试
+            time.sleep(random.uniform(0.5, 1.5))  # 退避等待，别打太急
             continue
         if sentence in seen:
+            time.sleep(random.uniform(0.2, 0.5))  # 去重后也小憩
             continue
         seen.add(sentence)
         result.append(build_from_zh(sentence))

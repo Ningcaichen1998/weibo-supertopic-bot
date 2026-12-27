@@ -31,8 +31,9 @@ import json
 import logging
 import re
 import shutil
+import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -43,9 +44,6 @@ from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
 
 MANIFEST_NAME = "_official_manifest.json"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
-
-PROFILE_API = "https://weibo.com/ajax/profile/info"
-MYMBLOG_API = "https://weibo.com/ajax/statuses/mymblog"
 
 # 已知官方账号（screen_name → uid），网络查不到时的兜底
 KNOWN_OFFICIAL = {"鞠婧祎": "3669102477"}
@@ -107,6 +105,7 @@ def manifest_path(cfg=config) -> Path:
 
 
 _migrated = False
+_migrated_lock = threading.Lock()
 
 
 def migrate_legacy_library(cfg=config) -> None:
@@ -116,9 +115,10 @@ def migrate_legacy_library(cfg=config) -> None:
     新结构：images/<uid 或昵称>/_official_manifest.json + images/<uid>/<pid>.jpg
     """
     global _migrated
-    if _migrated:
-        return
-    _migrated = True
+    with _migrated_lock:
+        if _migrated:
+            return
+        _migrated = True
 
     legacy_manifest = Path(cfg.IMAGE_PATH) / MANIFEST_NAME
     if not legacy_manifest.exists():
@@ -208,7 +208,7 @@ class OfficialImageSource:
     def resolve_account(self, screen_name: str | None = None) -> dict:
         name = (screen_name or getattr(self.cfg, "OFFICIAL_SCREEN_NAME", "") or "鞠婧祎").strip()
         resp = self.client.session.get(
-            PROFILE_API, params={"screen_name": name},
+            self.client.ep.profile_api, params={"screen_name": name},
             timeout=self.client.timeout,
             headers=self.client._headers(referer="https://weibo.com/"),
         )
@@ -261,7 +261,7 @@ class OfficialImageSource:
         for page in range(1, max(1, pages) + 1):
             try:
                 resp = self.client.session.get(
-                    MYMBLOG_API, params={"uid": uid, "page": page, "feature": 0},
+                    self.client.ep.mymblog_api, params={"uid": uid, "page": page, "feature": 0},
                     timeout=self.client.timeout,
                     headers=self.client._headers(referer=self.account["home"]),
                 )

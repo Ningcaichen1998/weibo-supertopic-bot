@@ -21,6 +21,7 @@ import threading
 import time
 import webbrowser
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file, render_template, g
@@ -136,27 +137,34 @@ _dm_fire_lock = threading.Lock()
 # 完全日志（调试功能）：开启后记录所有 HTTP 请求 + 用户操作 + DEBUG 程序日志
 _full_log = {"enabled": False}
 _full_log_lock = threading.Lock()
+_full_log_handler: logging.Handler | None = None
 
 
 def _full_log_write(message: str, level: str = "INFO") -> None:
-    """完全日志：同时输出到前端实时日志(weibo.full) + 完全日志文件。
+    """完全日志：通过 logging 输出到前端实时日志 + 完全日志文件。
 
-    这样开启完全日志后，前端「运行日志」面板能实时看到每个 HTTP 请求、
-    用户操作等详细内容，而不是只看一行摘要。
+    使用 RotatingFileHandler（5MB 轮转、保留 3 份），避免每次 open/close 文件。
     """
     if not _full_log["enabled"]:
         return
-    # 1) 通过 logging 输出，前端实时日志 + weibo.log 都可见
     lvl = getattr(logging, str(level).upper(), logging.INFO)
     logging.getLogger("weibo.full").log(lvl, message)
-    # 2) 写完全日志文件 logs/full_YYYYMMDD.log（带毫秒时间戳）
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-    try:
-        with open(config.LOG_DIR / f"full_{datetime.now():%Y%m%d}.log",
-                  "a", encoding="utf-8") as f:
-            f.write(f"{ts} | {level} | {message}\n")
-    except OSError:
-        pass
+
+
+def _ensure_full_log_handler() -> None:
+    """惰性创建完全日志的 RotatingFileHandler（只创建一次）。"""
+    global _full_log_handler
+    if _full_log_handler is not None:
+        return
+    config.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_file = config.LOG_DIR / f"full_{datetime.now():%Y%m%d}.log"
+    fh = RotatingFileHandler(log_file, maxBytes=5 * 1024 * 1024,
+                             backupCount=3, encoding="utf-8")
+    fh.setFormatter(logging.Formatter(
+        "%(asctime)s.%(msecs)03d | %(levelname)-5s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S"))
+    _full_log_handler = fh
+    logging.getLogger("weibo.full").addHandler(fh)
 
 
 def _start_job(kind: str, title: str, target) -> tuple[bool, str]:
@@ -221,16 +229,7 @@ def _client(debug: bool = False) -> WeiboClient:
 
 
 def _texts() -> list[str]:
-    path = Path(config.TEXTS_FILE)
-    if not path.exists():
-        return []
-    out = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("# ") or line.startswith("##") or line.startswith("//"):
-            continue
-        out.append(line)
-    return out
+    return config.load_texts()
 
 
 def _append_text_lines(new_lines: list[str]) -> None:
@@ -267,6 +266,7 @@ def index():
 @app.get("/api/status")
 def api_status():
     state = DailyState(config.STATE_FILE)
+    state_snap = state.snapshot()
     manifest = _official_manifest()
     account = manifest.get("account") or {}
 
@@ -283,11 +283,11 @@ def api_status():
         },
         "state": {
             "posted": state.posted,
-            "attempts": int(state.data.get("attempts", 0)),
-            "failed": int(state.data.get("failed", 0)),
-            "last_post_at": state.data.get("last_post_at") or "",
+            "attempts": int(state_snap.get("attempts", 0)),
+            "failed": int(state_snap.get("failed", 0)),
+            "last_post_at": state_snap.get("last_post_at") or "",
             "limit": config.DAILY_LIMIT,
-            "date": state.data.get("date") or "",
+            "date": state_snap.get("date") or "",
         },
         "images": {"total": len(manifest.get("images") or {}),
                    "verified": len(load_official_images(config))},
@@ -827,6 +827,8 @@ def api_debug_full_log_toggle():
     enabled = bool(payload.get("enabled"))
     with _full_log_lock:
         _full_log["enabled"] = enabled
+        if enabled:
+            _ensure_full_log_handler()
     # 开启时降到 DEBUG 记录更详细程序日志，关闭恢复 INFO
     logging.getLogger("weibo").setLevel(logging.DEBUG if enabled else logging.INFO)
     logging.getLogger("weibo.ui").warning("完全日志已%s", "开启" if enabled else "关闭")
@@ -879,7 +881,7 @@ def api_account_cookie():
     try:
         uid = probe.get_uid()
         info = probe.session.get(
-            "https://weibo.com/ajax/profile/info", params={"uid": uid},
+            probe.ep.profile_api, params={"uid": uid},
             timeout=probe.timeout, headers=probe._headers(referer="https://weibo.com/"),
         ).json()
         user = ((info.get("data") or {}).get("user") or {}).get("screen_name") or ""

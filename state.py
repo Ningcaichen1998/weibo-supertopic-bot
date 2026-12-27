@@ -10,10 +10,14 @@ state.json 形如：
   "last_post_at": "2026-11-22 16:03:11"
 }
 日期变了自动归零。
+
+线程安全：webui.py 的发帖任务在子线程跑，同时主线程的 API 会读状态，
+因此所有读写操作都通过 _lock 保护。
 """
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date, datetime
 from pathlib import Path
 
@@ -21,6 +25,7 @@ from pathlib import Path
 class DailyState:
     def __init__(self, path: Path):
         self.path = path
+        self._lock = threading.Lock()
         self.data = self._load()
 
     # ---------------- 内部 ----------------
@@ -58,10 +63,11 @@ class DailyState:
             json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
-    # ---------------- 查询 ----------------
+    # ---------------- 查询（线程安全） ----------------
     @property
     def posted(self) -> int:
-        return int(self.data.get("posted", 0))
+        with self._lock:
+            return int(self.data.get("posted", 0))
 
     def remaining(self, limit: int) -> int:
         return max(0, limit - self.posted)
@@ -69,21 +75,32 @@ class DailyState:
     def can_post(self, limit: int) -> bool:
         return self.remaining(limit) > 0
 
-    # ---------------- 记录 ----------------
+    def describe(self, limit: int) -> str:
+        with self._lock:
+            return (f"今日已发 {int(self.data.get('posted', 0))}/{limit}"
+                    f"（额度剩余 {max(0, limit - int(self.data.get('posted', 0)))}），"
+                    f"尝试 {self.data.get('attempts', 0)} 次，"
+                    f"失败 {self.data.get('failed', 0)} 次，"
+                    f"上次成功：{self.data.get('last_post_at') or '无'}")
+
+    def snapshot(self) -> dict:
+        """返回当前状态的只读快照（给 API 序列化用）。"""
+        with self._lock:
+            return dict(self.data)
+
+    # ---------------- 记录（线程安全） ----------------
     def record_attempt(self) -> None:
-        self.data["attempts"] = int(self.data.get("attempts", 0)) + 1
-        self.save()
+        with self._lock:
+            self.data["attempts"] = int(self.data.get("attempts", 0)) + 1
+            self.save()
 
     def record_success(self) -> None:
-        self.data["posted"] = self.posted + 1
-        self.data["last_post_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.save()
+        with self._lock:
+            self.data["posted"] = int(self.data.get("posted", 0)) + 1
+            self.data["last_post_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self.save()
 
     def record_failure(self) -> None:
-        self.data["failed"] = int(self.data.get("failed", 0)) + 1
-        self.save()
-
-    def describe(self, limit: int) -> str:
-        return (f"今日已发 {self.posted}/{limit}（额度剩余 {self.remaining(limit)}），"
-                f"尝试 {self.data.get('attempts', 0)} 次，失败 {self.data.get('failed', 0)} 次，"
-                f"上次成功：{self.data.get('last_post_at') or '无'}")
+        with self._lock:
+            self.data["failed"] = int(self.data.get("failed", 0)) + 1
+            self.save()

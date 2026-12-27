@@ -35,7 +35,8 @@ def _int(key: str, default: int) -> int:
     try:
         return int(raw.strip())
     except ValueError:
-        raise SystemExit(f"[config] 环境变量 {key} 必须是整数，当前值：{raw!r}")
+        # 不直接 SystemExit，而是返回默认值；validate() 会检查合理性
+        return default
 
 
 def _float(key: str, default: float) -> float:
@@ -45,7 +46,7 @@ def _float(key: str, default: float) -> float:
     try:
         return float(raw.strip())
     except ValueError:
-        raise SystemExit(f"[config] 环境变量 {key} 必须是数字，当前值：{raw!r}")
+        return default
 
 
 def _bool(key: str, default: bool) -> bool:
@@ -316,7 +317,8 @@ def validate() -> list[str]:
         problems.append(f"超话容器 ID 格式不对：{cid!r}（应为 100808 + 32 位十六进制）")
 
     if DELAY_MIN < 0 or DELAY_MAX < DELAY_MIN:
-        problems.append(f"延迟区间不合法：DELAY_MIN={DELAY_MIN}, DELAY_MAX={DELAY_MAX}")
+        problems.append(f"延迟区间不合法：DELAY_MIN={DELAY_MIN}, DELAY_MAX={DELAY_MAX}"
+                        f"（需为非负整数且 MIN <= MAX）")
     if DELAY_MAX < 15:
         problems.append("DELAY_MAX 小于 15 秒，极易触发风控，建议 30~180")
 
@@ -370,3 +372,25 @@ def write_env_value(key: str, value: str) -> Path:
         lines.append(line)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+# --------------------------------------------------------------------------
+# 文案文件读取（webui 和 poster 共用，避免逻辑重复）
+# --------------------------------------------------------------------------
+def load_texts(path: Path | None = None) -> list[str]:
+    """读取文案文件，跳过空行和注释行（# / // 开头）。
+
+    超话文案形如 "#鞠婧祎[超话]#..."（井号紧跟文字），不会被误判为注释。
+    """
+    path = path or TEXTS_FILE
+    if not path.exists():
+        return []
+    out: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("# ") or line.startswith("##") or line.startswith("//"):
+            continue
+        out.append(line)
+    return out

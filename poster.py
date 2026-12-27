@@ -66,7 +66,6 @@ class Poster:
             raise SystemExit(f"[poster] 文案文件里没有可用内容：{path}")
         self.log.info("载入文案 %d 条", len(lines))
         return lines
-
     def _collect_images(self) -> list[Path]:
         """配图只认「官方微博」抓来的图。
 
@@ -236,7 +235,7 @@ class Poster:
                     self.log.error("❌ %s", exc)
                     self.log.error("👉 更新 .env 里的 WEIBO_COOKIE 后重试")
                     return 2
-                except Exception as exc:            # noqa: BLE001 - 单条失败不该中断整体
+                except (WeiboAPIError, RuntimeError, OSError) as exc:  # 可重试的失败
                     consecutive_failures += 1
                     self.state.record_failure()
                     self.log.error("❌ 第 %d 条失败：%s", i, exc)
