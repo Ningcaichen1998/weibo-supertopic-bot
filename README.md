@@ -35,7 +35,7 @@
 2. 打开 https://weibo.com 并登录
 3. 点工具栏上的 Cookie-Editor 图标 → 点底部的 **Export（导出）**
 4. 导出格式选 **Header String**（头部字符串）
-5. 复制整串（形如 `SUB=_2A25...; SUBP=0033Wr...; XSRF-TOKEN=abc123...`）
+5. 复制整串（形如 `SUB=xxxx; SUBP=xxxx; XSRF-TOKEN=xxxx`）
 6. 粘到 `.env` 的 `WEIBO_COOKIE=`（不加引号、不换行）
 
 **方法二：F12 手动复制**
