@@ -16,3 +16,4 @@ build/
 dist/
 release/
 *.spec
+*.zip
