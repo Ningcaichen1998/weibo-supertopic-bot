@@ -455,13 +455,17 @@ def prepare_for_upload(path: Path, cfg=config) -> Path:
 
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        with Image.open(path) as img:
-            img = img.convert("RGB")
-            if img.width > max_width:
-                ratio = max_width / float(img.width)
-                img = img.resize((max_width, max(1, int(img.height * ratio))),
-                                 Image.LANCZOS)
-            img.save(cached, "JPEG", quality=quality, optimize=True, progressive=True)
+        with Image.open(path) as raw_img:
+            rgb_img = raw_img.convert("RGB")
+            if rgb_img.width > max_width:
+                ratio = max_width / float(rgb_img.width)
+                resized = rgb_img.resize(
+                    (max_width, max(1, int(rgb_img.height * ratio))), Image.LANCZOS)
+            else:
+                resized = rgb_img
+            resized.save(cached, "JPEG", quality=quality, optimize=True, progressive=True)
+            resized.close()
+            rgb_img.close()
         if cached.stat().st_size >= path.stat().st_size:
             cached.unlink(missing_ok=True)
             return path

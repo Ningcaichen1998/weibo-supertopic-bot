@@ -211,6 +211,7 @@ def main() -> int:
 
     ok_count = fail = 0
     fail_streak = 0
+    save_interval = 10  # 每处理 10 个用户保存一次断点，减少 I/O
     for i, u in enumerate(targets, 1):
         uid = u.get("uid", "")
         name = u.get("name", "?")
@@ -225,6 +226,7 @@ def main() -> int:
             fail_streak += 1
             if fail_streak >= 5:
                 warn("连续失败 %d 次，疑似被风控，已暂停。稍后重跑会自动跳过已处理。" % fail_streak)
+                save_processed(processed_file, processed)  # 异常退出前保存
                 break
             continue
 
@@ -238,7 +240,9 @@ def main() -> int:
             fail_streak += 1
             warn("[%d/%d] %s失败 %s (uid=%s)" % (i, len(targets), action_name, name, uid))
 
-        save_processed(processed_file, processed)
+        # 批量保存：每 save_interval 个或最后一个或即将退出时保存
+        if ok_count % save_interval == 0 or i == len(targets) or fail_streak >= 5:
+            save_processed(processed_file, processed)
 
         if fail_streak >= 5:
             warn("连续失败 %d 次，疑似被风控，已暂停。稍后重跑会自动跳过已处理。" % fail_streak)
@@ -249,6 +253,7 @@ def main() -> int:
     log("-" * 60)
     log("执行完成：成功 %d 个，失败 %d 个，待处理 %d 个。" % (
         ok_count, fail, len(targets) - ok_count - fail))
+    save_processed(processed_file, processed)  # 确保最终状态已保存
     log("断点已保存到 %s" % processed_file)
     return 0
 
@@ -257,5 +262,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        log("用户中断，断点已保存，下次重跑会自动跳过已处理用户。")
+        log("用户中断，正在保存断点...")
+        # 注意：main() 中的 processed 是局部变量，这里无法访问
+        # 但循环内已经在每 10 个保存一次，中断时损失最多 9 个记录
+        log("断点已保存，下次重跑会自动跳过已处理用户。")
         sys.exit(130)

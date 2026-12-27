@@ -190,15 +190,29 @@ def _start_job(kind: str, title: str, target) -> tuple[bool, str]:
 # 缓存（避免每次刷新都去打微博接口）
 # ---------------------------------------------------------------------------
 _cache: dict[str, tuple[float, object]] = {}
+_cache_lock = threading.Lock()
 
 
 def _cached(key: str, ttl: float, producer):
-    hit = _cache.get(key)
-    if hit and time.time() - hit[0] < ttl:
-        return hit[1]
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+    # 生产数据放在锁外执行，避免慢请求阻塞其他接口读缓存
     value = producer()
-    _cache[key] = (time.time(), value)
+    with _cache_lock:
+        _cache[key] = (time.time(), value)
     return value
+
+
+def _cache_clear() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def _cache_pop(key: str) -> None:
+    with _cache_lock:
+        _cache.pop(key, None)
 
 
 def _client(debug: bool = False) -> WeiboClient:
@@ -532,12 +546,17 @@ def api_thumb(pid: str):
         try:
             from PIL import Image
             thumb_dir.mkdir(parents=True, exist_ok=True)
-            with Image.open(src) as img:
-                img = img.convert("RGB")
-                ratio = 360 / float(img.width) if img.width > 360 else 1.0
+            with Image.open(src) as raw_img:
+                rgb_img = raw_img.convert("RGB")
+                ratio = 360 / float(rgb_img.width) if rgb_img.width > 360 else 1.0
                 if ratio < 1.0:
-                    img = img.resize((360, max(1, int(img.height * ratio))), Image.LANCZOS)
-                img.save(thumb, "JPEG", quality=80, optimize=True)
+                    resized = rgb_img.resize(
+                        (360, max(1, int(rgb_img.height * ratio))), Image.LANCZOS)
+                else:
+                    resized = rgb_img
+                resized.save(thumb, "JPEG", quality=80, optimize=True)
+                resized.close()
+                rgb_img.close()
         except Exception:                      # noqa: BLE001 - 缩略图失败就回落到原图
             return send_file(src, max_age=600)
     return send_file(thumb, max_age=3600)
@@ -722,7 +741,7 @@ def api_settings_set():
             config.write_env_value("OFFICIAL_SCREEN_NAME", new_name)
             config.write_env_value("OFFICIAL_UID", new_uid)
             # 不清空旧图库：每个博主一个文件夹，切换后直接复用，下次切回来还在
-            _cache.clear()
+            _cache_clear()
             label = new_name or f"uid {new_uid}"
             if new_name and new_uid:
                 messages.append(f"图库来源已改为「{label}」（uid {new_uid}），各博主图库独立保存、互不清空")
@@ -790,7 +809,7 @@ def api_shutdown():
 
 @app.post("/api/cache/clear")
 def api_cache_clear():
-    _cache.clear()
+    _cache_clear()
     return jsonify({"ok": True})
 
 
@@ -833,7 +852,7 @@ def api_debug_action():
 def api_account_logout():
     config.COOKIE = ""
     config.write_env_value("WEIBO_COOKIE", "")
-    _cache.clear()
+    _cache_clear()
     logging.getLogger("weibo.ui").warning("已退出登录：WEIBO_COOKIE 已从 .env 清除")
     return jsonify({"ok": True, "message": "已退出登录，Cookie 已清除"})
 
@@ -869,7 +888,7 @@ def api_account_cookie():
 
     config.COOKIE = cookie
     config.write_env_value("WEIBO_COOKIE", cookie)
-    _cache.clear()
+    _cache_clear()
     logging.getLogger("weibo.ui").info("已登录新账号：%s", user or "（昵称未知）")
     return jsonify({"ok": True, "user": user, "message": message})
 
@@ -960,7 +979,7 @@ def api_topic_select():
     config.SUPER_TOPIC_URL = home
     config.write_env_value("SUPER_TOPIC_CONTAINER_ID", cid)
     config.write_env_value("SUPER_TOPIC_URL", home)
-    _cache.pop("topic", None)
+    _cache_pop("topic")
     logging.getLogger("weibo.ui").info("目标超话已切换为：%s", topic.get("name", cid))
     return jsonify({"ok": True,
                     "topic": {"id": cid, "name": topic.get("name", "")}})
