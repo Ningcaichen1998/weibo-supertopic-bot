@@ -20,6 +20,7 @@ import logging
 import os
 import random
 import sys
+import time
 from pathlib import Path
 
 import config
@@ -167,8 +168,9 @@ class BrowserPoster:
             except Exception:                # noqa: BLE001
                 continue
         if not typed:
-            self.page.screenshot(path=str(self.cfg.LOG_DIR / "fail_no_editor.png"))
-            raise RuntimeError("找不到正文输入框（前端可能改版，见 logs/fail_no_editor.png）")
+            shot = self.cfg.LOG_DIR / f"fail_no_editor_{int(time.time())}.png"
+            self.page.screenshot(path=str(shot))
+            raise RuntimeError(f"找不到正文输入框（前端可能改版，见 {shot}）")
         self.log.info("正文已输入（%d 字）", len(text))
 
         # 3) 配图
@@ -215,7 +217,7 @@ class BrowserPoster:
                 return
 
         # 超时也不一定是失败（可能是审核中），截图留证
-        shot = self.cfg.LOG_DIR / "fail_timeout.png"
+        shot = self.cfg.LOG_DIR / f"fail_timeout_{int(time.time())}.png"
         self.page.screenshot(path=str(shot))
         raise RuntimeError(f"等了 {self.cfg.POST_WAIT} 秒没等到成功提示，"
                            f"截图：{shot}")

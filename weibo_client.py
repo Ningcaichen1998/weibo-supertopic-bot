@@ -64,6 +64,44 @@ PIC_UPLOAD_API = "https://picupload.weibo.com/interface/pic_upload.php"
 LEGACY_SUCCESS_CODES = {"100000"}
 LOGIN_HINTS = ("未登录", "请先登录", "登录已", "login", "passport", "cookie")
 
+# ---------------------------------------------------------------------------
+# 常量（避免魔术数字散落各处）
+# ---------------------------------------------------------------------------
+MAX_IMAGE_SIZE = 20 * 1024 * 1024   # 图片上传大小上限 20MB
+UPLOAD_TIMEOUT = 90                  # 图片上传超时（秒），原图可能很大
+POST_TIMEOUT = 30                   # 发帖接口超时（秒）
+SNOWFLAKE_EPOCH = 515483463         # 微博雪花 ID 的起始 epoch（2010-01-01 毫秒级）
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Cookie 日志脱敏：只保留前后各 4 位
+_COOKIE_SENSITIVE_KEYS = ("SUB", "SUBP", "XSRF-TOKEN", "WBPSESS", "SSOLGV",
+                          "ALF", "SCF", "_T_WM")
+
+
+def mask_cookie(key: str, value: str) -> str:
+    """脱敏 Cookie 值：长度 > 12 时只显示前后各 4 位，否则全显示 ***。"""
+    if not value:
+        return ""
+    if len(value) <= 12:
+        return "***"
+    return f"{value[:4]}...{value[-4:]}"
+
+
+def mask_sensitive_data(text: str) -> str:
+    """脱敏文本中的敏感 Cookie / Token 片段。"""
+    masked = text
+    for key in _COOKIE_SENSITIVE_KEYS:
+        # 匹配 key=value 形式
+        pattern = re.compile(
+            rf"({re.escape(key)}=)([^;\\s]{{4}})[^;\\s]*([^;\\s]{{4}})",
+            re.I,
+        )
+        masked = pattern.sub(r"\1\2...\3", masked)
+    return masked
+
 
 class CookieExpired(Exception):
     """Cookie 失效 / 被踢下线。遇到就整体停止，不要继续消耗额度。"""
@@ -135,24 +173,51 @@ def human_sleep(seconds: float, log: logging.Logger, reason: str = "",
 
 
 # ---------------------------------------------------------------------------
+# 端点配置（提取为 dataclass，方便测试时注入 mock URL）
+# ---------------------------------------------------------------------------
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Endpoints:
+    """微博接口端点集合。测试时可创建实例替换 URL 做 mock。"""
+    home: str = HOME
+    profile_api: str = PROFILE_API
+    page_detail: str = PAGE_DETAIL
+    my_topics_api: str = MY_TOPICS_API
+    followed_topics_api: str = FOLLOWED_TOPICS_API
+    followed_tabid: str = FOLLOWED_TABID
+    checkin_api: str = CHECKIN_API
+    checkin_inner_api: str = CHECKIN_INNER_API
+    dm_contacts_api: str = DM_CONTACTS_API
+    dm_send_api: str = DM_SEND_API
+    dm_referer: str = DM_REFERER
+    followings_api: str = FOLLOWINGS_API
+    unfollow_api: str = UNFOLLOW_API
+    destroy_followers_api: str = DESTROY_FOLLOWERS_API
+    update_api: str = UPDATE_API
+    legacy_proxy: str = LEGACY_PROXY
+    legacy_api_code: str = LEGACY_API_CODE
+    pic_upload_api: str = PIC_UPLOAD_API
+
+
+# ---------------------------------------------------------------------------
 # 客户端
 # ---------------------------------------------------------------------------
 class WeiboClient:
     def __init__(self, cookie: str, timeout: int = 20, user_agent: str = "",
-                 debug_raw: bool = False):
+                 debug_raw: bool = False, endpoints: Endpoints | None = None):
         self.log = logging.getLogger("weibo.http")
         self.timeout = timeout
         self.debug_raw = debug_raw
+        self.ep = endpoints or Endpoints()
 
         self.cookies = parse_cookie_string(cookie)
         if not self.cookies:
             raise CookieExpired("Cookie 解析结果为空，请检查 .env 里的 WEIBO_COOKIE")
 
         self.xsrf = unquote(self.cookies.get("XSRF-TOKEN", ""))
-        self.ua = user_agent or (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        )
+        self.ua = user_agent or DEFAULT_UA
 
         self.session = requests.Session()
         for key, value in self.cookies.items():
@@ -163,10 +228,10 @@ class WeiboClient:
     # ------------------------------------------------------------------
     # 基础
     # ------------------------------------------------------------------
-    def _headers(self, referer: str = HOME, ajax: bool = True) -> dict:
+    def _headers(self, referer: str = "", ajax: bool = True) -> dict:
         headers = {
             "User-Agent": self.ua,
-            "Referer": referer,
+            "Referer": referer or self.ep.home,
             "Origin": "https://weibo.com",
             "Accept-Language": "zh-CN,zh;q=0.9",
         }
@@ -194,7 +259,8 @@ class WeiboClient:
         self._guard_login(resp, where)
         text = resp.text or ""
         if self.debug_raw:
-            self.log.debug("[%s] status=%s body=%s", where, resp.status_code, text[:1200])
+            self.log.debug("[%s] status=%s body=%s", where, resp.status_code,
+                           mask_sensitive_data(text[:1200]))
         try:
             data = resp.json()
         except ValueError:
@@ -214,7 +280,7 @@ class WeiboClient:
         if self._uid:
             return self._uid
         try:
-            resp = self.session.get(HOME, timeout=self.timeout,
+            resp = self.session.get(self.ep.home, timeout=self.timeout,
                                     headers={"User-Agent": self.ua, "Accept": "text/html"})
         except requests.RequestException as exc:
             raise WeiboAPIError(f"打开首页失败：{exc}")
@@ -242,7 +308,7 @@ class WeiboClient:
 
         # 用 uid 拉昵称，进一步确认会话可用
         try:
-            resp = self.session.get(f"{PROFILE_API}?uid={uid}", timeout=self.timeout,
+            resp = self.session.get(f"{self.ep.profile_api}?uid={uid}", timeout=self.timeout,
                                     headers=self._headers())
         except requests.RequestException as exc:
             return False, f"拉取用户信息失败：{exc}"
@@ -286,7 +352,7 @@ class WeiboClient:
 
     def fetch_topic(self, container_id: str) -> dict:
         """返回 {"id","name","desc"}；顺便验证这个超话存在、ID 没拿错。"""
-        resp = self.session.get(PAGE_DETAIL.format(cid=container_id), timeout=self.timeout,
+        resp = self.session.get(self.ep.page_detail.format(cid=container_id), timeout=self.timeout,
                                 headers={**self._headers(ajax=False),
                                          "Accept": "text/html,application/xhtml+xml"})
         self._guard_login(resp, "超话页")
@@ -315,7 +381,7 @@ class WeiboClient:
         注意 count 不能给太大，接口对 count>10 会返回 400 参数错误。
         """
         try:
-            resp = self.session.get(MY_TOPICS_API, params={"count": count},
+            resp = self.session.get(self.ep.my_topics_api, params={"count": count},
                                     timeout=self.timeout, headers=self._headers())
         except requests.RequestException as exc:
             raise WeiboAPIError(f"拉取超话列表失败：{exc}")
@@ -361,9 +427,9 @@ class WeiboClient:
         这是 48tools 的列表数据源；每页 20 条左右，page 递增直到 items 为空。
         注意：未登录 / Cookie 失效时接口返回 {"ok":-100,"url":".../login.php"}。
         """
-        params = {"tabid": FOLLOWED_TABID, "page": int(page)}
+        params = {"tabid": self.ep.followed_tabid, "page": int(page)}
         try:
-            resp = self.session.get(FOLLOWED_TOPICS_API, params=params,
+            resp = self.session.get(self.ep.followed_topics_api, params=params,
                                     timeout=self.timeout, headers=self._headers())
         except requests.RequestException as exc:
             raise WeiboAPIError(f"拉取关注超话失败：{exc}")
@@ -400,11 +466,11 @@ class WeiboClient:
         失败看 msg。参考 48tools 的 requestTopicCheckin。
         already=True 表示「今天已签过」（幂等，非失败）。
         """
-        params = {"api": CHECKIN_INNER_API, "id": topic_id}
+        params = {"api": self.ep.checkin_inner_api, "id": topic_id}
         try:
-            resp = self.session.get(CHECKIN_API, params=params,
+            resp = self.session.get(self.ep.checkin_api, params=params,
                                     timeout=self.timeout,
-                                    headers=self._headers(referer="https://weibo.com/"))
+                                    headers=self._headers(referer=self.ep.home))
         except requests.RequestException as exc:
             raise WeiboAPIError(f"签到请求失败：{exc}")
 
@@ -442,7 +508,7 @@ class WeiboClient:
         不带 Origin / XSRF，实测这样才能成功（发帖那套 headers 不适用）。"""
         return {
             "User-Agent": self.ua,
-            "Referer": DM_REFERER,
+            "Referer": self.ep.dm_referer,
             "Accept": "application/json, text/plain, */*",
             "X-Requested-With": "XMLHttpRequest",
         }
@@ -450,7 +516,7 @@ class WeiboClient:
     def list_contacts(self) -> list[dict]:
         """拉私信联系人列表，返回 [{uid, name, last_text, last_at, unread}]。"""
         try:
-            resp = self.session.get(DM_CONTACTS_API,
+            resp = self.session.get(self.ep.dm_contacts_api,
                                     params={"special_source": "3"},
                                     timeout=self.timeout,
                                     headers=self._dm_headers())
@@ -479,7 +545,7 @@ class WeiboClient:
         payload = {"uid": str(uid), "text": text,
                    "_t": str(int(time.time() * 1000))}
         try:
-            resp = self.session.post(DM_SEND_API, data=payload,
+            resp = self.session.post(self.ep.dm_send_api, data=payload,
                                      timeout=self.timeout,
                                      headers=self._dm_headers())
         except requests.RequestException as exc:
@@ -495,28 +561,14 @@ class WeiboClient:
         return {"success": False, "id": "", "message": err}
 
     def list_followings(self, page: int = 1) -> tuple[list[dict], int]:
-        """拉关注列表，返回 (items, total_number)。
+        """拉关注列表（简版，只返回 uid + name）。向后兼容的薄封装。
 
-        注意：接口每页数量不固定（18~20 个），不能用「少于 20 个 = 最后一页」
-        来判断是否翻完，要用 total_number 或翻到 items 为空。
+        新代码请直接用 list_friendships(page, relate="follow")，
+        它多带回 verified / verified_type 等字段供过滤用。
         """
-        try:
-            resp = self.session.get(FOLLOWINGS_API,
-                                    params={"uid": self.get_uid(), "page": int(page)},
-                                    timeout=self.timeout, headers=self._headers())
-        except requests.RequestException as exc:
-            raise WeiboAPIError(f"拉取关注列表失败：{exc}")
-
-        data = self._json(resp, "关注列表")
-        users = data.get("users") or []
-        total = int(data.get("total_number") or 0)
-        result = []
-        for u in users:
-            result.append({
-                "uid": str(u.get("idstr") or u.get("id") or ""),
-                "name": u.get("screen_name") or u.get("name") or "",
-            })
-        return result, total
+        items, total = self.list_friendships(page=page, relate="follow")
+        # 只保留旧调用者期望的两个字段
+        return [{"uid": u["uid"], "name": u["name"]} for u in items], total
 
     # ------------------------------------------------------------------
     # 2.7 关注 / 粉丝清理
@@ -536,7 +588,7 @@ class WeiboClient:
         if relate == "fans":
             params["fansSortType"] = "fansCount"
         try:
-            resp = self.session.get(FOLLOWINGS_API, params=params,
+            resp = self.session.get(self.ep.followings_api, params=params,
                                     timeout=self.timeout, headers=self._headers())
         except requests.RequestException as exc:
             raise WeiboAPIError(f"拉取{'粉丝' if relate == 'fans' else '关注'}列表失败：{exc}")
@@ -565,7 +617,7 @@ class WeiboClient:
         """
         payload = {"ajwvr": "6", "uid": str(uid), "__rnd": str(int(time.time() * 1000))}
         try:
-            resp = self.session.post(UNFOLLOW_API, data=payload,
+            resp = self.session.post(self.ep.unfollow_api, data=payload,
                                      timeout=self.timeout, headers=self._headers())
         except requests.RequestException as exc:
             raise WeiboAPIError(f"取消关注网络错误：{exc}")
@@ -581,7 +633,7 @@ class WeiboClient:
         """
         payload = {"uid": str(uid)}
         try:
-            resp = self.session.post(DESTROY_FOLLOWERS_API, data=payload,
+            resp = self.session.post(self.ep.destroy_followers_api, data=payload,
                                      timeout=self.timeout, headers=self._headers())
         except requests.RequestException as exc:
             raise WeiboAPIError(f"移除粉丝网络错误：{exc}")
@@ -603,7 +655,7 @@ class WeiboClient:
         raw = image_path.read_bytes()
         if not raw:
             raise WeiboAPIError(f"图片是空文件：{image_path}")
-        if len(raw) > 20 * 1024 * 1024:
+        if len(raw) > MAX_IMAGE_SIZE:
             raise WeiboAPIError(f"图片过大（{len(raw)/1024/1024:.1f}MB）")
 
         self.log.info("上传图片：%s（%.0f KB）", image_path.name, len(raw) / 1024)
@@ -640,9 +692,9 @@ class WeiboClient:
         headers["Content-Type"] = "multipart/form-data"
         try:
             resp = self.session.post(
-                PIC_UPLOAD_API,
+                self.ep.pic_upload_api,
                 params={"app": "miniblog", "s": "json", "p": "1", "data": "1"},
-                data=raw, timeout=max(self.timeout, 90), headers=headers,
+                data=raw, timeout=max(self.timeout, UPLOAD_TIMEOUT), headers=headers,
             )
         except requests.RequestException as exc:
             raise WeiboAPIError(f"图片上传网络错误：{exc}")
@@ -677,11 +729,11 @@ class WeiboClient:
         headers.pop("Content-Type", None)
         try:
             resp = self.session.post(
-                PIC_UPLOAD_API,
+                self.ep.pic_upload_api,
                 params={"app": "miniblog", "s": "json", "p": "1",
                         "or": "0", "data": "base64", "mime": mime},
                 files={"b64_data": (None, data_uri)},
-                timeout=max(self.timeout, 60), headers=headers,
+                timeout=max(self.timeout, UPLOAD_TIMEOUT - 30), headers=headers,
             )
         except requests.RequestException as exc:
             raise WeiboAPIError(f"图片上传网络错误：{exc}")
@@ -741,7 +793,7 @@ class WeiboClient:
 
         try:
             resp = self.session.post(
-                UPDATE_API, data=payload, timeout=max(self.timeout, 30),
+                self.ep.update_api, data=payload, timeout=max(self.timeout, POST_TIMEOUT),
                 headers={**self._headers(referer=referer),
                          "Content-Type": "application/x-www-form-urlencoded",
                          "Origin": "https://weibo.com"},
@@ -772,7 +824,7 @@ class WeiboClient:
     def _post_legacy(self, text: str, container_id: str, pic_id: str | None) -> str:
         referer = f"https://weibo.com/p/{container_id}/super_index"
         payload = {
-            "api": LEGACY_API_CODE,
+            "api": self.ep.legacy_api_code,
             "page_id": container_id,
             "text": text,
             "title": "",
@@ -783,8 +835,8 @@ class WeiboClient:
             "_t": "0",
         }
         try:
-            resp = self.session.post(LEGACY_PROXY, params={"ajwvr": "6"}, data=payload,
-                                     timeout=max(self.timeout, 30),
+            resp = self.session.post(self.ep.legacy_proxy, params={"ajwvr": "6"}, data=payload,
+                                     timeout=max(self.timeout, POST_TIMEOUT),
                                      headers=self._headers(referer=referer))
         except requests.RequestException as exc:
             raise WeiboAPIError(f"老版接口网络错误：{exc}")

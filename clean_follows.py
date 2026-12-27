@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 
 import config
-from weibo_client import CookieExpired, WeiboAPIError, WeiboClient
+from weibo_client import CookieExpired, WeiboAPIError, WeiboClient, SNOWFLAKE_EPOCH
 
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
@@ -64,9 +64,9 @@ def is_verified(u: dict) -> bool:
 
 
 def weibo_id_to_timestamp(wid: str) -> float:
-    """微博 status_id（雪花 ID）反推发布时间戳（秒）。epoch=515483463。"""
+    """微博 status_id（雪花 ID）反推发布时间戳（秒）。"""
     try:
-        return (int(wid) >> 22) + 515483463
+        return (int(wid) >> 22) + SNOWFLAKE_EPOCH
     except (ValueError, TypeError):
         return 0.0
 
